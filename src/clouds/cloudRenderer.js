@@ -24,6 +24,7 @@ export class CloudRenderer {
       uObjB: { value: arr(MAX_OBJ) },
       uObjC: { value: arr(MAX_OBJ) },
       uObjD: { value: arr(MAX_OBJ) },
+      uObjE: { value: arr(MAX_OBJ) },
       uBlobs: { value: arr(MAX_BLOBS) },
       uNeckA: { value: new THREE.Vector4() },
       uNeckB: { value: new THREE.Vector4() },

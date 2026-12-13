@@ -14,17 +14,15 @@ import { Flock } from './sheep/flock.js';
 import { Pipeline } from './post/pipeline.js';
 import { CameraRig } from './core/cameraRig.js';
 import { Pointer, groundHit } from './interaction/pointer.js';
-import { Hud } from './ui/hud.js';
 
 const canvas = document.getElementById('scene');
-const hud = new Hud();
 
 let renderer;
 try {
   renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', alpha: false });
   if (!renderer.capabilities.isWebGL2) throw new Error('WebGL2 required');
 } catch (e) {
-  hud.fail();
+  document.getElementById('fallback').hidden = false;
   throw e;
 }
 renderer.autoClear = true;
@@ -65,12 +63,11 @@ const flock = new Flock(U, noiseTex, QUALITY, camera);
 scene.add(flock.group);
 
 const field = new CloudField({
-  onHatch: (piece) => { flock.hatchFrom(piece); hud.setCount(flock.count); hud.stage(2); },
-  onTear: () => { hud.stage(1); if (navigator.vibrate) { try { navigator.vibrate(12); } catch { /* ignore */ } } },
+  onHatch: (piece) => { flock.hatchFrom(piece); },
+  onTear: () => { if (navigator.vibrate) { try { navigator.vibrate(12); } catch { /* ignore */ } } },
 });
 const cloudRenderer = new CloudRenderer(U, noiseTex, QUALITY);
 const pipeline = new Pipeline(renderer, QUALITY);
-hud.setCount(flock.count);
 
 // ---------- input ----------
 const pointer = new Pointer(canvas, camera, {
@@ -88,7 +85,6 @@ function resize() {
   renderer.setPixelRatio(dpr);
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
-  // keep the horizon band similar on tall phones by widening the lens a touch
   camera.fov = CAMERA.fov + 14 * (1 - Math.min(1, (w / h) / 1.2));
   camera.updateProjectionMatrix();
   const bw = Math.round(w * dpr), bh = Math.round(h * dpr);

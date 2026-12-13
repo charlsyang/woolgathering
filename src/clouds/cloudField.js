@@ -5,18 +5,23 @@ import { WIND_DIR, IS_COARSE } from '../config.js';
 import { BODY_BLOBS, BODY_CENTER, SHEEP_SCALE } from '../sheep/sheepShape.js';
 
 const V3 = THREE.Vector3;
-export const MAX_OBJ = 12;
-export const MAX_BLOBS = 112;
+export const MAX_OBJ = 18;
+export const MAX_BLOBS = 176;
 const tA = new V3(), tB = new V3(), tC = new V3(), UP = new V3(0, 1, 0);
 const qTilt = new THREE.Quaternion();
 
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
-// Clouds are clusters of springy spheres. Grab a sphere and it stretches out
-// of the cloud on a thinning neck; pull far enough and it tears off as a
-// piece. Let go and the piece falls, condensing as it goes: the vapour thickens
-// and firms into the exact spheres of a sheep's fleece. On landing the
-// renderer hands it to a real sheep whose head and legs pop out.
+// Multi-depth volumetric cloudscape:
+// - Near hero cumulus (closer, crisper high-frequency billows, denser)
+// - Mid cumulus banks of varied sizes and heights
+// - Ethereal, looser misty/smoky connecting veils weaving between denser clouds
+// - Far distant cloud decks with broader, softer silhouettes and stronger haze
+//
+// Pulling a node stretches a cottony neck; tearing off transitions smoothly
+// with an inherited noise seed and a retracting wisp tail. Held pieces keep
+// physical world size in the meadow airspace so perspective scales naturally
+// with z-depth, and tighten/condense progressively as they near the ground.
 export class CloudField {
   constructor({ onHatch, onTear }) {
     this.clouds = [];
@@ -28,70 +33,114 @@ export class CloudField {
     this.onTear = onTear;
     this.neck = null;
 
-    this.makeCloud(-64, 43, -225, 1.0, 0);
-    this.makeCloud(58, 48, -255, 1.12, 1);
-    this.makeCloud(165, 36, -215, 0.85, 2);
-    this.makeCloud(-175, 56, -295, 1.1, 1);
-    this.makeCloud(-4, 112, -520, 1.85, 2);
+    // 1) Near / foreground-sky cumulus: closer to camera, finer billow texture
+    this.makeCloud(-52, 35, -162, 0.86, { shape: 'tower', looseness: 0.0, density: 1.15, noiseFreq: 0.42, drift: 1.15 });
+    this.makeCloud(84, 34, -172, 0.58, { shape: 'puff', looseness: 0.12, density: 0.92, noiseFreq: 0.46, drift: 1.1 });
+
+    // 2) Mid-distance sculpted cumulus banks (varied size, height & density)
+    this.makeCloud(32, 54, -252, 1.12, { shape: 'bank', looseness: 0.04, density: 1.08, noiseFreq: 0.32, drift: 0.9 });
+    this.makeCloud(-142, 56, -268, 1.18, { shape: 'drift', looseness: 0.14, density: 0.9, noiseFreq: 0.30, drift: 0.85 });
+    this.makeCloud(164, 44, -238, 0.84, { shape: 'puff', looseness: 0.18, density: 0.86, noiseFreq: 0.33, drift: 0.95 });
+
+    // 3) Ethereal, loose misty/smoky veils connecting the denser cumulus clouds
+    this.makeCloud(-14, 42, -212, 1.05, { shape: 'veil', looseness: 0.88, density: 0.34, noiseFreq: 0.28, flatBase: 0, stretchX: 0.38, drift: 1.05, pickable: false });
+    this.makeCloud(62, 46, -236, 1.25, { shape: 'veil', looseness: 0.92, density: 0.28, noiseFreq: 0.25, flatBase: 0, stretchX: 0.34, drift: 0.92, pickable: false });
+    this.makeCloud(-92, 49, -245, 1.15, { shape: 'veil', looseness: 0.86, density: 0.32, noiseFreq: 0.26, flatBase: 0, stretchX: 0.36, drift: 0.95, pickable: false });
+
+    // 4) Far / high distant cloud banks (broader texture, softer aerial perspective)
+    this.makeCloud(-24, 118, -510, 2.05, { shape: 'bank', looseness: 0.24, density: 0.78, noiseFreq: 0.21, drift: 0.55 });
+    this.makeCloud(160, 102, -560, 2.25, { shape: 'drift', looseness: 0.34, density: 0.68, noiseFreq: 0.19, drift: 0.5 });
+    this.makeCloud(-210, 108, -540, 2.1, { shape: 'veil', looseness: 0.78, density: 0.38, noiseFreq: 0.18, flatBase: 0, stretchX: 0.42, drift: 0.48, pickable: false });
   }
 
-  makeCloud(x, y, z, scale, shape = 0) {
-    const unit = 6.8 * scale;
+  makeCloud(x, y, z, scale, opts = {}) {
+    const {
+      shape = 'bank',
+      looseness = 0.0,
+      density = 1.0,
+      noiseFreq = 0.32,
+      flatBase = 1.0,
+      stretchX = 1.0,
+      drift = 0.9,
+      pickable = true,
+    } = opts;
+    const unit = 6.6 * scale;
     const cl = {
       c: new V3(x, y, z), off: new V3(), offV: new V3(), q: 0, qv: 0,
       unit, nodes: [], alpha: 1, seed: rnd() * 10, baseY: y - unit * 0.52,
+      looseness, density, noiseFreq, flatBase, stretchX, drift, pickable,
+      wrapHalf: z < -380 ? 440 : 250,
     };
     const add = (nx, ny, nz, r) => cl.nodes.push({
       rest: new V3(nx, ny, nz).multiplyScalar(unit), r: r * unit,
       p: new V3(), v: new V3(), tw: new V3(),
       g: 1, gv: 0, alive: true, grabbed: false, regrow: 0, ph: rnd() * 6.283, nb: [], tear: 0,
     });
-    // Three distinct fair-weather cumulus silhouettes: broad, flat-based,
-    // asymmetrical billows (each <= 13 nodes to stay under the shader's 16 cap).
-    if (shape === 0) {
-      // Wide, sweeping cumulus with a tall left-of-center turret and trailing wisps
-      add(-3.3, 0.0, rr(-0.3, 0.3), rr(0.9, 1.08));
-      add(-1.85, -0.05, rr(-0.3, 0.3), rr(1.25, 1.42));
-      add(-0.2, -0.05, rr(-0.3, 0.3), rr(1.32, 1.48));
-      add(1.45, 0.0, rr(-0.3, 0.3), rr(1.18, 1.35));
-      add(3.0, 0.08, rr(-0.3, 0.3), rr(0.88, 1.05));
-      add(4.15, 0.12, rr(-0.3, 0.3), rr(0.65, 0.8));
-      add(-1.25, rr(0.95, 1.15), rr(-0.3, 0.3), rr(1.15, 1.32));
-      add(0.4, rr(0.82, 1.05), rr(-0.3, 0.3), rr(1.08, 1.25));
-      add(2.05, rr(0.58, 0.78), rr(-0.3, 0.3), rr(0.85, 1.0));
-      add(-0.75, rr(1.65, 1.88), rr(-0.2, 0.2), rr(0.88, 1.04));
-      add(-0.6, 0.4, 1.15, 1.05);
-      add(1.0, 0.42, -1.1, 1.05);
-    } else if (shape === 1) {
-      // Long, low-slung golden-hour bank with a billowing right shoulder
-      add(-3.6, 0.08, rr(-0.3, 0.3), rr(0.75, 0.92));
-      add(-2.2, 0.0, rr(-0.3, 0.3), rr(1.1, 1.28));
-      add(-0.65, -0.05, rr(-0.3, 0.3), rr(1.28, 1.44));
-      add(0.95, -0.05, rr(-0.3, 0.3), rr(1.35, 1.52));
-      add(2.55, 0.0, rr(-0.3, 0.3), rr(1.15, 1.32));
-      add(3.85, 0.06, rr(-0.3, 0.3), rr(0.8, 0.96));
-      add(-1.3, rr(0.65, 0.85), rr(-0.3, 0.3), rr(0.95, 1.12));
-      add(0.35, rr(0.98, 1.22), rr(-0.3, 0.3), rr(1.18, 1.35));
-      add(1.8, rr(0.92, 1.14), rr(-0.3, 0.3), rr(1.08, 1.24));
-      add(1.05, rr(1.68, 1.92), rr(-0.2, 0.2), rr(0.9, 1.06));
-      add(0.7, 0.42, 1.15, 1.08);
+
+    if (shape === 'tower') {
+      // Sculptural cumulus congestus: broad deck with an asymmetrical billowing turret
+      add(-3.1, 0.02, rr(-0.3, 0.3), rr(0.88, 1.05));
+      add(-1.65, -0.05, rr(-0.3, 0.3), rr(1.25, 1.42));
+      add(-0.05, -0.06, rr(-0.3, 0.3), rr(1.36, 1.52));
+      add(1.55, 0.0, rr(-0.3, 0.3), rr(1.18, 1.34));
+      add(3.05, 0.08, rr(-0.3, 0.3), rr(0.82, 0.98));
+      add(-1.2, rr(1.0, 1.22), rr(-0.25, 0.25), rr(1.18, 1.36));
+      add(0.45, rr(0.88, 1.1), rr(-0.25, 0.25), rr(1.06, 1.22));
+      add(2.0, rr(0.55, 0.72), rr(-0.25, 0.25), rr(0.78, 0.94));
+      add(-0.65, rr(1.82, 2.08), rr(-0.2, 0.2), rr(0.95, 1.12));
+      add(-1.65, rr(1.42, 1.65), rr(-0.2, 0.2), rr(0.72, 0.88));
+      add(-0.4, 0.48, 1.15, 1.05);
+      add(0.85, 0.45, -1.1, 1.02);
+    } else if (shape === 'bank') {
+      // Wide, sweeping multi-lobe cumulus bank
+      add(-3.8, 0.08, rr(-0.3, 0.3), rr(0.75, 0.92));
+      add(-2.3, 0.0, rr(-0.3, 0.3), rr(1.12, 1.28));
+      add(-0.7, -0.05, rr(-0.3, 0.3), rr(1.3, 1.46));
+      add(0.95, -0.05, rr(-0.3, 0.3), rr(1.36, 1.52));
+      add(2.55, 0.0, rr(-0.3, 0.3), rr(1.15, 1.3));
+      add(3.95, 0.08, rr(-0.3, 0.3), rr(0.78, 0.94));
+      add(-1.4, rr(0.68, 0.86), rr(-0.25, 0.25), rr(0.96, 1.14));
+      add(0.35, rr(0.98, 1.2), rr(-0.25, 0.25), rr(1.18, 1.34));
+      add(1.85, rr(0.86, 1.06), rr(-0.25, 0.25), rr(1.04, 1.18));
+      add(1.0, rr(1.62, 1.85), rr(-0.2, 0.2), rr(0.86, 1.02));
+      add(0.6, 0.42, 1.15, 1.06);
       add(-0.9, 0.38, -1.1, 1.02);
+    } else if (shape === 'puff') {
+      // Compact, buoyant fair-weather cumulus tuft
+      add(-1.7, 0.05, rr(-0.25, 0.25), rr(0.88, 1.04));
+      add(-0.3, -0.04, rr(-0.25, 0.25), rr(1.18, 1.34));
+      add(1.15, 0.02, rr(-0.25, 0.25), rr(1.08, 1.22));
+      add(2.35, 0.1, rr(-0.25, 0.25), rr(0.72, 0.88));
+      add(-0.55, rr(0.75, 0.95), rr(-0.2, 0.2), rr(0.95, 1.1));
+      add(0.8, rr(0.65, 0.85), rr(-0.2, 0.2), rr(0.85, 1.0));
+      add(0.1, 0.32, 0.95, 0.92);
+      add(-0.2, 0.3, -0.95, 0.9);
+    } else if (shape === 'veil') {
+      // Long, loose smoky/misty connecting veil bridging denser clouds
+      add(-4.4, rr(-0.25, 0.25), rr(-0.4, 0.4), rr(1.05, 1.25));
+      add(-2.4, rr(-0.15, 0.35), rr(-0.4, 0.4), rr(1.3, 1.5));
+      add(-0.3, rr(-0.1, 0.4), rr(-0.4, 0.4), rr(1.38, 1.58));
+      add(1.85, rr(-0.2, 0.3), rr(-0.4, 0.4), rr(1.28, 1.48));
+      add(3.9, rr(-0.25, 0.25), rr(-0.4, 0.4), rr(1.0, 1.22));
+      add(-1.1, rr(0.45, 0.75), rr(-0.3, 0.3), rr(0.95, 1.15));
+      add(1.3, rr(0.35, 0.65), rr(-0.3, 0.3), rr(0.92, 1.12));
     } else {
-      // Flatter, elongated fair-weather drift cloud
-      add(-3.4, 0.05, rr(-0.3, 0.3), rr(0.78, 0.94));
-      add(-1.9, 0.0, rr(-0.3, 0.3), rr(1.08, 1.24));
-      add(-0.3, -0.04, rr(-0.3, 0.3), rr(1.22, 1.36));
+      // Elongated fair-weather drift cloud
+      add(-3.5, 0.05, rr(-0.3, 0.3), rr(0.78, 0.94));
+      add(-1.95, 0.0, rr(-0.3, 0.3), rr(1.1, 1.26));
+      add(-0.3, -0.04, rr(-0.3, 0.3), rr(1.24, 1.38));
       add(1.35, 0.0, rr(-0.3, 0.3), rr(1.14, 1.28));
-      add(2.9, 0.06, rr(-0.3, 0.3), rr(0.82, 0.98));
-      add(-0.95, rr(0.72, 0.9), rr(-0.3, 0.3), rr(0.95, 1.12));
-      add(0.65, rr(0.78, 0.98), rr(-0.3, 0.3), rr(1.0, 1.16));
-      add(2.0, rr(0.52, 0.7), rr(-0.3, 0.3), rr(0.78, 0.92));
-      add(-0.1, rr(1.28, 1.48), rr(-0.2, 0.2), rr(0.82, 0.96));
+      add(2.95, 0.06, rr(-0.3, 0.3), rr(0.8, 0.96));
+      add(-0.95, rr(0.7, 0.88), rr(-0.25, 0.25), rr(0.94, 1.1));
+      add(0.68, rr(0.76, 0.96), rr(-0.25, 0.25), rr(0.98, 1.14));
+      add(2.05, rr(0.48, 0.66), rr(-0.25, 0.25), rr(0.76, 0.9));
+      add(-0.1, rr(1.26, 1.45), rr(-0.2, 0.2), rr(0.8, 0.94));
       add(0.3, 0.35, 1.05, 0.95);
       add(-0.6, 0.35, -1.05, 0.95);
     }
+
     for (const a of cl.nodes) {
-      a.tear = 1.9 * a.r;
+      a.tear = 2.05 * a.r;
       a.p.copy(cl.c).add(a.rest);
       a.tw.copy(a.p);
       for (const b of cl.nodes) {
@@ -107,7 +156,7 @@ export class CloudField {
     const o = ray.origin, d = ray.direction;
     let best = null, score = 1e9;
     for (const cl of this.clouds) {
-      if (cl.alpha < 0.5) continue;
+      if (!cl.pickable || cl.alpha < 0.5) continue;
       for (const nd of cl.nodes) {
         if (!nd.alive || nd.g < 0.75) continue;
         tA.copy(nd.p).sub(o);
@@ -137,19 +186,21 @@ export class CloudField {
     if (g.piece) {
       const pc = g.piece;
       pc.state = 'fall';
-      pc.t = 0;
+      pc.fallT = 0;
+      pc.fAtRelease = pc.f;
+      pc.shapeAtRelease = pc.shape;
+      pc.releaseSize = pc.size;
       const sp = pc.v.length(), cap = 10;
       if (sp > cap) pc.v.multiplyScalar(cap / sp);
-      // If released while still far back near the cloud, guide it smoothly onto
-      // the sunlit midground meadow so the player can always watch it hatch.
-      if (pc.p.z < -44) {
-        const tz = rr(-38, -20);
-        const tx = clamp(pc.p.x * (tz / pc.p.z), -Math.abs(tz) * 0.38, Math.abs(tz) * 0.38);
+      // If released while still far back near the cloud, guide it gently onto
+      // the sunlit sloping focus meadow so the player can watch it condense.
+      if (pc.p.z < -52) {
+        const tz = rr(-46, -20);
+        const tx = clamp(pc.p.x * (tz / pc.p.z), -Math.abs(tz) * 0.42, Math.abs(tz) * 0.42);
         pc.landTarget = new V3(tx, 0, tz);
       } else {
         pc.landTarget = null;
       }
-      pc.releaseSize = pc.size;
     } else {
       g.node.grabbed = false;
     }
@@ -168,36 +219,59 @@ export class CloudField {
     );
   }
 
-  tearOff(ray) {
+  tearOff() {
     const { node: nd, cloud: cl } = this.grab;
     const sv = tA.copy(nd.p).sub(nd.tw).clone();
-    const piece = this.makePiece(nd.p, nd.v, nd.r * 0.62, this.grab.t);
+    // Inherit parent cloud's noise seed, looseness and frequency so tear-off
+    // feels like an integrated part of the cloud stretching free.
+    const piece = this.makePiece(nd.p, nd.v, nd.r * 0.78, this.grab.t, {
+      seed: cl.seed,
+      looseness: Math.max(0.28, cl.looseness + 0.25),
+      noiseFreq: cl.noiseFreq,
+      density: cl.density,
+      tailDir: sv.clone().normalize().negate(),
+    });
     this.grab.piece = piece;
     this.finishTear(cl, nd, sv, piece);
   }
 
-  makePiece(pos, vel, size, dist) {
+  makePiece(pos, vel, size, dist, opts = {}) {
     const heading = (rnd() < 0.5 ? 1 : -1) * Math.PI / 2 + rr(-0.55, 0.55);
     const sc = SHEEP_SCALE * rr(0.9, 1.08);
     const piece = {
       p: pos.clone(), v: vel.clone().multiplyScalar(0.3),
-      size, size0: size, dist, dist0: dist,
-      state: 'held', t: 0, f: 0, shape: 0, alpha: 1,
-      jig: 0, jigV: 3.2, squash: 0, squashV: 0,
-      heading, scale: sc, seed: rnd() * 10, hatched: false,
+      size, size0: size, heldSize: 1.55 * rr(0.92, 1.08),
+      dist, dist0: dist,
+      state: 'held', t: 0, fallT: 0, f: 0, shape: 0, alpha: 1,
+      fAtRelease: 0, shapeAtRelease: 0, releaseSize: size,
+      looseness: opts.looseness ?? 0.3,
+      baseLooseness: opts.looseness ?? 0.3,
+      noiseFreq: opts.noiseFreq ?? 0.35,
+      density: opts.density ?? 1.0,
+      tailT: 1.0,
+      tailDir: opts.tailDir ?? new V3(0, 1, 0),
+      jig: 0, jigV: 3.0, squash: 0, squashV: 0,
+      heading, scale: sc, seed: opts.seed ?? rnd() * 10, hatched: false,
       blobs: [],
     };
-    // Cloud form: a big puff with satellites, in units of `size`.
-    const dirs = [[0, 0, 0, 1.15], [0.8, 0.25, 0.2, 0.78], [-0.75, 0.15, -0.25, 0.8], [0.15, 0.55, -0.55, 0.72], [-0.2, -0.35, 0.6, 0.7]];
+    // Blob 0 matches the torn cloud puff core; satellites start tucked softly
+    // inside it with a wispy trailing lobe toward the parent cloud.
+    const td = piece.tailDir;
+    const dirs = [
+      [0, 0, 0, 1.18],
+      [td.x * 0.85, td.y * 0.85, td.z * 0.85, 0.78],
+      [-0.58, 0.16, -0.22, 0.76],
+      [0.52, -0.14, 0.32, 0.74],
+      [0.12, 0.42, -0.46, 0.68],
+    ];
     const ch = Math.cos(heading), sh = Math.sin(heading);
     BODY_BLOBS.forEach(([bx, by, bz, br], i) => {
       const [cx, cy, cz, cr] = dirs[i];
-      // sheep-space offset rotated into the world by heading
       const lx = bx - BODY_CENTER[0], ly = by - BODY_CENTER[1], lz = bz - BODY_CENTER[2];
       piece.blobs.push({
-        cloud: new V3(cx + rr(-0.1, 0.1), cy + rr(-0.1, 0.1), cz + rr(-0.1, 0.1)), cr,
+        cloud: new V3(cx + rr(-0.08, 0.08), cy + rr(-0.08, 0.08), cz + rr(-0.08, 0.08)), cr,
         wool: new V3(lx * ch + lz * sh, ly, -lx * sh + lz * ch).multiplyScalar(sc), wr: br * sc,
-        wob: new V3(), wobV: new V3(rr(-1, 1), rr(-1, 1), rr(-1, 1)).multiplyScalar(2.5),
+        wob: new V3(), wobV: new V3(rr(-1, 1), rr(-1, 1), rr(-1, 1)).multiplyScalar(2.2),
         pos: new V3(), r: 0,
       });
     });
@@ -205,8 +279,7 @@ export class CloudField {
     return piece;
   }
 
-  // Drops a piece straight away (used by tests and the intro).
-  dropPiece(pos, size = 0.75) {
+  dropPiece(pos, size = 1.2) {
     const pc = this.makePiece(pos, new V3(), size, 30);
     pc.state = 'fall';
     pc.releaseSize = size;
@@ -214,17 +287,16 @@ export class CloudField {
   }
 
   finishTear(cl, nd, sv, piece) {
-    nd.alive = false; nd.grabbed = false; nd.regrow = 6; this.neck = null;
-    // The cloud recoils, squashes and wobbles.
+    nd.alive = false; nd.grabbed = false; nd.regrow = 6.5; this.neck = null;
     const dir = tB.copy(sv).normalize();
-    cl.qv += 2.4;
-    cl.offV.addScaledVector(dir, -0.45 * cl.unit);
+    cl.qv += 2.3;
+    cl.offV.addScaledVector(dir, -0.42 * cl.unit);
     for (const o of cl.nodes) {
       if (!o.alive) continue;
       const k = 1 / (1 + o.p.distanceTo(piece.p) / cl.unit * 0.3);
-      o.v.addScaledVector(dir, -0.9 * cl.unit * k);
-      o.v.x += rr(-1, 1) * 0.25 * cl.unit * k;
-      o.v.y += rr(-1, 1) * 0.25 * cl.unit * k;
+      o.v.addScaledVector(dir, -0.85 * cl.unit * k);
+      o.v.x += rr(-1, 1) * 0.22 * cl.unit * k;
+      o.v.y += rr(-1, 1) * 0.22 * cl.unit * k;
     }
     this.onTear?.();
   }
@@ -237,7 +309,7 @@ export class CloudField {
     this.updateClouds(dt, time);
     if (this.grab && !this.grab.piece && this.hasFinger) {
       const nd = this.grab.node;
-      if (this.finger.distanceTo(nd.tw) > nd.tear) this.tearOff(ray);
+      if (this.finger.distanceTo(nd.tw) > nd.tear) this.tearOff();
     }
     this.updatePieces(dt, time, ray, groundHit);
   }
@@ -246,12 +318,13 @@ export class CloudField {
     const K = 38, D = 3.3, KC = 30, KF = 165, h = dt / 2;
     this.neck = null;
     for (const cl of this.clouds) {
-      cl.c.x += WIND_DIR.x * 0.9 * dt;
-      if (cl.c.x < -240) {
-        cl.c.x += 480;
-        for (const n of cl.nodes) { n.p.x += 480; }
+      cl.c.x += WIND_DIR.x * cl.drift * dt;
+      if (cl.c.x < -cl.wrapHalf) {
+        cl.c.x += cl.wrapHalf * 2;
+        for (const n of cl.nodes) n.p.x += cl.wrapHalf * 2;
       }
-      cl.alpha = 1 - smooth(170, 225, Math.abs(cl.c.x)) * (cl.c.z > -400 ? 1 : 0);
+      const fadeStart = cl.wrapHalf * 0.72, fadeEnd = cl.wrapHalf * 0.96;
+      cl.alpha = 1 - smooth(fadeStart, fadeEnd, Math.abs(cl.c.x));
       for (let s = 0; s < 2; s++) {
         cl.qv += (-70 * cl.q - 4.2 * cl.qv) * h; cl.q += cl.qv * h;
         cl.offV.addScaledVector(cl.off, -30 * h).multiplyScalar(1 - 3 * h);
@@ -260,14 +333,14 @@ export class CloudField {
         for (const nd of cl.nodes) {
           if (!nd.alive) continue;
           const held = nd.grabbed && this.hasFinger;
-          const ks = held ? 8 : K;
+          const ks = held ? 7 : K;
           let ax = (nd.tw.x - nd.p.x) * ks, ay = (nd.tw.y - nd.p.y) * ks, az = (nd.tw.z - nd.p.z) * ks;
           for (const o of nd.nb) {
             if (!o.alive) continue;
             const dx = (o.p.x - nd.p.x) - (o.tw.x - nd.tw.x);
             const dy = (o.p.y - nd.p.y) - (o.tw.y - nd.tw.y);
             const dz = (o.p.z - nd.p.z) - (o.tw.z - nd.tw.z);
-            let w = held ? 0.2 : 1;
+            let w = held ? 0.22 : 1;
             if (o.grabbed) { const len = Math.hypot(dx, dy, dz), cap = 0.6 * o.r; if (len > cap) w *= cap / len; }
             ax += dx * KC * w; ay += dy * KC * w; az += dz * KC * w;
           }
@@ -298,27 +371,50 @@ export class CloudField {
     for (let i = this.pieces.length - 1; i >= 0; i--) {
       const pc = this.pieces[i];
       pc.t += dt;
-      pc.jigV += (-160 * pc.jig - 6 * pc.jigV) * dt; pc.jig += pc.jigV * dt;
+      pc.tailT = Math.max(0, pc.tailT - dt * 1.7);
+      pc.jigV += (-150 * pc.jig - 6 * pc.jigV) * dt; pc.jig += pc.jigV * dt;
       pc.squashV += (-120 * pc.squash - 9 * pc.squashV) * dt; pc.squash += pc.squashV * dt;
 
       if (pc.state === 'held') {
         const o = ray.origin, d = ray.direction;
         const hit = groundHit(o, d);
-        const hold = Math.min(34, Math.max(14, hit - 4));
-        pc.dist += (hold - pc.dist) * (1 - Math.exp(-dt * 7.5));
-        pc.size = pc.size0 * pc.dist / pc.dist0;
+        // Natural 3D placement: when aimed at the sky, swoop into elevated
+        // mid-air (~56m); when aimed over the meadow, place at the actual
+        // terrain depth (15m close foreground .. 52m upper meadow slope).
+        const targetDist = hit < 68 ? clamp(hit - 3.5, 14, 52) : 56;
+        pc.dist += (targetDist - pc.dist) * (1 - Math.exp(-dt * 4.8));
         tA.copy(o).addScaledVector(d, pc.dist);
-        const gy = terrainHeight(tA.x, tA.z) + pc.size * 1.1;
-        if (tA.y < gy) tA.y = gy;
-        pc.v.x += ((tA.x - pc.p.x) * 115 - pc.v.x * 12) * dt;
-        pc.v.y += ((tA.y - pc.p.y) * 115 - pc.v.y * 12) * dt;
-        pc.v.z += ((tA.z - pc.p.z) * 115 - pc.v.z * 12) * dt;
+        const gy = terrainHeight(tA.x, tA.z);
+        if (tA.y < gy + 1.2) tA.y = gy + 1.2;
+
+        pc.v.x += ((tA.x - pc.p.x) * 105 - pc.v.x * 12) * dt;
+        pc.v.y += ((tA.y - pc.p.y) * 105 - pc.v.y * 12) * dt;
+        pc.v.z += ((tA.z - pc.p.z) * 105 - pc.v.z * 12) * dt;
         pc.p.addScaledVector(pc.v, dt);
+
+        // Altitude-driven definition: loose and cloud-like high up, gradually
+        // tightening & condensing as the player brings it close to the meadow.
+        const alt = Math.max(0, pc.p.y - terrainHeight(pc.p.x, pc.p.z));
+        const nearGround = 1 - smooth(1.6, 13.0, alt);
+        const targetF = nearGround * 0.55;
+        const targetShape = nearGround * 0.45;
+        pc.f += (targetF - pc.f) * (1 - Math.exp(-dt * 5.0));
+        pc.shape += (targetShape - pc.shape) * (1 - Math.exp(-dt * 5.0));
+        pc.looseness = pc.baseLooseness * (1 - nearGround * 0.85);
+
+        // Real 3D perspective size: ease ONCE from the sky-cloud node radius to
+        // a consistent physical held-puff world radius (NOT scaled by dist!),
+        // then condense gently as it approaches the ground.
+        const skyEase = 1 - Math.exp(-pc.t * 3.8);
+        const condensed = pc.heldSize * (1 - nearGround * 0.38);
+        pc.size = pc.size0 + (condensed - pc.size0) * skyEase;
       } else if (pc.state === 'fall') {
-        // Condense: shape moves to the fleece spheres, density firms up.
-        pc.shape = easeInOut(clamp(pc.t / 1.0, 0, 1));
-        pc.f = smooth(0.1, 1.15, pc.t);
-        pc.size = pc.releaseSize + (pc.scale * 0.5 - pc.releaseSize) * pc.shape;
+        pc.fallT += dt;
+        const u = clamp(pc.fallT / 0.95, 0, 1);
+        pc.shape = pc.shapeAtRelease + (1 - pc.shapeAtRelease) * easeInOut(u);
+        pc.f = pc.fAtRelease + (1 - pc.fAtRelease) * smooth(0.05, 1.05, pc.fallT);
+        pc.looseness = pc.baseLooseness * (1 - pc.f);
+        pc.size = pc.releaseSize + (pc.scale * 0.5 - pc.releaseSize) * easeInOut(u);
         if (pc.landTarget) {
           const k = 1 - Math.exp(-dt * 4.5);
           pc.p.x += (pc.landTarget.x - pc.p.x) * k;
@@ -333,19 +429,21 @@ export class CloudField {
         const gy = terrainHeight(pc.p.x, pc.p.z);
         if (pc.p.y - bottom <= gy) {
           pc.p.y = gy + bottom;
-          pc.squashV -= Math.min(6, Math.abs(pc.v.y) * 0.5 + 2.5);
+          pc.squashV -= Math.min(5.5, Math.abs(pc.v.y) * 0.45 + 2.2);
           pc.v.set(0, 0, 0);
           pc.state = 'landed';
         }
       } else if (pc.state === 'landed') {
-        pc.shape = easeInOut(clamp(pc.t / 1.0, 0, 1));
-        pc.f = Math.max(pc.f, smooth(0.1, 1.15, pc.t));
-        pc.f = Math.min(1, pc.f + dt * 1.5);
+        pc.fallT += dt;
+        const u = clamp(pc.fallT / 0.95, 0, 1);
+        pc.shape = Math.max(pc.shape, pc.shapeAtRelease + (1 - pc.shapeAtRelease) * easeInOut(u));
+        pc.f = Math.min(1, Math.max(pc.f + dt * 1.6, smooth(0.05, 1.05, pc.fallT)));
+        pc.looseness = pc.baseLooseness * (1 - pc.f);
         pc.size = pc.releaseSize + (pc.scale * 0.5 - pc.releaseSize) * pc.shape;
         const gy = terrainHeight(pc.p.x, pc.p.z);
         const bottom = (1 - pc.shape) * pc.size * 1.05 + pc.shape * BODY_CENTER[1] * pc.scale;
         pc.p.y += (gy + bottom - pc.p.y) * Math.min(1, dt * 12);
-        if (!pc.hatched && pc.shape >= 1 && pc.f >= 0.995 && Math.abs(pc.squash) < 0.05) {
+        if (!pc.hatched && pc.shape >= 0.995 && pc.f >= 0.995 && Math.abs(pc.squash) < 0.06) {
           pc.hatched = true;
           pc.hatchT = 0;
           this.onHatch?.(pc);
@@ -360,23 +458,26 @@ export class CloudField {
     }
   }
 
-  layoutPiece(pc, time) {
+  layoutPiece(pc) {
     const s = pc.shape;
     const spd = pc.v.length();
-    const stretch = Math.min(spd * 0.02, 0.35) * (1 - s);
+    const stretch = Math.min(spd * 0.018, 0.32) * (1 - s);
     let ax = 0, ay = 1, az = 0;
     if (spd > 0.01) { ax = pc.v.x / spd; ay = pc.v.y / spd; az = pc.v.z / spd; }
     const sq = pc.squash;
-    // Match the sheep's terrain slope tilt as the piece finishes condensing.
     terrainNormal(pc.p.x, pc.p.z, tC);
     tC.lerp(UP, 0.4).normalize();
     qTilt.setFromUnitVectors(UP, tC);
     const tiltAmt = smooth(0.5, 1.0, s);
-    for (const b of pc.blobs) {
+    for (let i = 0; i < pc.blobs.length; i++) {
+      const b = pc.blobs[i];
       b.wobV.addScaledVector(b.wob, -90 * 0.016).multiplyScalar(1 - 5 * 0.016);
       b.wob.addScaledVector(b.wobV, 0.016);
-      // cloud-form position
       tA.copy(b.cloud).multiplyScalar(pc.size);
+      // Retract the wispy snap-tail lobe smoothly after tear-off
+      if (i === 1 && pc.tailT > 0.01) {
+        tA.addScaledVector(pc.tailDir, pc.size * 0.55 * pc.tailT * (1 - s));
+      }
       const dot = tA.x * ax + tA.y * ay + tA.z * az;
       const g1 = stretch + pc.jig * 0.12, g2 = 1 - 0.4 * stretch - 0.06 * pc.jig;
       tA.set(
@@ -385,7 +486,6 @@ export class CloudField {
         (tA.z - az * dot) * g2 + az * dot * (1 + g1),
       );
       tA.addScaledVector(b.wob, pc.size * 0.06 * (1 - s));
-      // fleece-form position (tilted to match the meadow slope)
       tB.copy(b.wool);
       if (tiltAmt > 0.001) tB.applyQuaternion(qTilt);
       b.pos.copy(tA).lerp(tB, s);
@@ -400,7 +500,8 @@ export class CloudField {
 
   // ---------- GPU packing ----------
   pack(u) {
-    const objA = u.uObjA.value, objB = u.uObjB.value, objC = u.uObjC.value, objD = u.uObjD.value, blobs = u.uBlobs.value;
+    const objA = u.uObjA.value, objB = u.uObjB.value, objC = u.uObjC.value;
+    const objD = u.uObjD.value, objE = u.uObjE.value, blobs = u.uBlobs.value;
     let o = 0, b = 0;
     for (const cl of this.clouds) {
       if (cl.alpha < 0.01 || o >= MAX_OBJ) continue;
@@ -418,15 +519,17 @@ export class CloudField {
       if (isNeck) {
         const n = this.neck;
         const st = n.st;
-        const rA = n.node.r * 0.7, rB = n.node.r * 0.62, rM = n.node.r * (0.5 - 0.36 * st);
+        const rA = n.node.r * 0.72, rB = n.node.r * 0.64, rM = n.node.r * (0.52 - 0.36 * st);
         u.uNeckA.value.set(n.a.x, n.a.y, n.a.z, rA);
         u.uNeckB.value.set(n.b.x, n.b.y, n.b.z, rB);
         u.uNeckInfo.value.set(o, rM, 1, 0);
       }
-      objA[o].set(cx, cy, cz, maxR + cl.unit * 0.9);
+      const pad = cl.unit * (0.9 + cl.looseness * 0.9);
+      objA[o].set(cx, cy, cz, maxR + pad);
       objB[o].set(start, b - start, cl.alpha, 0);
-      objC[o].set(cl.unit, cl.unit * 0.95, 0.3, cl.seed);
-      objD[o].set(cl.baseY, 1, 0, 0);
+      objC[o].set(cl.unit, cl.unit * (0.95 + cl.looseness * 0.45), cl.noiseFreq, cl.seed);
+      objD[o].set(cl.baseY, cl.flatBase, 0, 0);
+      objE[o].set(cl.looseness, cl.density, cl.stretchX, 0);
       o++;
     }
     if (!this.neck) u.uNeckInfo.value.set(-1, 0, 0, 0);
@@ -440,25 +543,28 @@ export class CloudField {
         maxR = Math.max(maxR, bl.pos.distanceTo(pc.p) + bl.r);
       }
       const s = pc.shape;
-      const k = pc.size * 0.9 * (1 - s) + 0.17 * pc.scale * s;
-      objA[o].set(pc.p.x, pc.p.y, pc.p.z, maxR + k * 0.5 + pc.size * 0.6 * (1 - s) + 0.05);
+      const k = pc.size * (0.95 + pc.looseness * 0.3) * (1 - s) + 0.16 * pc.scale * s;
+      const pad = k * 0.5 + pc.size * (0.65 + pc.looseness * 0.6) * (1 - s) + 0.08;
+      objA[o].set(pc.p.x, pc.p.y, pc.p.z, maxR + pad);
       objB[o].set(start, b - start, pc.alpha, pc.f);
-      objC[o].set(pc.size, k, 0.85 - 0.35 * s, pc.seed);
+      // Gradually transition noise frequency from parent cloud into fine wool curls
+      const freq = pc.noiseFreq + (0.62 - pc.noiseFreq) * s;
+      objC[o].set(pc.size, k, freq, pc.seed);
       objD[o].set(-1e4, 0, Math.cos(pc.heading), Math.sin(pc.heading));
+      objE[o].set(pc.looseness, pc.density, 1.0, 0);
       o++;
     }
     u.uObjCount.value = o;
   }
 
-  // Soft shadows for pieces close to the ground, drawn into the dynamic shadow map.
   shadowCasters(out) {
     for (const pc of this.pieces) {
       const gy = terrainHeight(pc.p.x, pc.p.z);
       const hgt = pc.p.y - gy;
-      const near = 1 - smooth(2, 18, hgt);
+      const near = 1 - smooth(2, 22, hgt);
       if (near <= 0.01) continue;
-      const strength = near * (0.25 + 0.6 * pc.f) * pc.alpha;
-      out.push({ x: pc.p.x, z: pc.p.z, w: pc.size * (1 - pc.shape) * 1.6 + 0.62 * pc.scale * pc.shape, len: 3.4 * pc.scale, a: strength, heading: pc.heading });
+      const strength = near * (0.22 + 0.6 * pc.f) * pc.alpha;
+      out.push({ x: pc.p.x, z: pc.p.z, w: pc.size * (1 - pc.shape) * 1.45 + 0.62 * pc.scale * pc.shape, len: 3.4 * pc.scale, a: strength, heading: pc.heading });
     }
   }
 }

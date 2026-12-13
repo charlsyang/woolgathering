@@ -2,7 +2,8 @@ import { smooth, fbm2 } from '../utils/random.js';
 
 // The land is one analytic height function, sampled on the CPU for placement
 // and baked into a texture for the GPU. The camera stands at the origin on a
-// grassy bank looking down -z, across a meadow, a shadowed valley, two
+// grassy foreground bank looking down -z across a broad, sunlit sloping
+// focus meadow (rising gently into the mid-left), a shadowed valley, two
 // crossing hill ridges and a hazy far range.
 
 function hill(x, z, cx, cz, rx, rz, rot, h) {
@@ -12,38 +13,47 @@ function hill(x, z, cx, cz, rx, rz, rot, h) {
   return h * Math.exp(-(u * u + v * v));
 }
 
-export function bankEdge(x) { return -6.0 - 0.1 * x; }
+export function bankEdge(x) { return -5.8 - 0.1 * x; }
 
 export function terrainHeight(x, z) {
   let h = 0;
 
-  // The bank we stand on, dropping to the meadow along a diagonal lip.
+  // The foreground bank we stand on, dropping to the meadow along a diagonal lip.
   const edge = bankEdge(x);
-  const bank = smooth(edge - 9, edge + 2, z);
-  h += bank * (2.2 + 0.05 * x);
+  const bank = smooth(edge - 8, edge + 2, z);
+  h += bank * (1.85 + 0.05 * x);
 
-  // Meadow swells.
-  h += 0.5 * Math.sin(x * 0.07 + 0.5) * Math.cos(z * 0.06 - 0.3);
-  h += 0.3 * Math.sin(x * 0.15 - z * 0.1 + 1.2);
+  // Broad, inviting focus meadow: rises smoothly deeper into the frame and
+  // sweeps higher on the left, sloping gently down toward the right before
+  // dropping into the shadowed valley behind z ≈ -62.
+  const meadowBack = smooth(-12, -56, z) * (1 - smooth(-58, -92, z));
+  const leftSlope = smooth(24, -34, x); // 0 on right, 1 on left
+  h += meadowBack * (1.2 + 3.4 * leftSlope);
+  // Broad crest shoulder curving higher on the left
+  h += hill(x, z, -30, -54, 34, 24, 0.25, 2.5);
+  h += hill(x, z, 6, -50, 32, 20, -0.15, 0.9);
 
-  // A low crest at the back of the meadow, then a drop into the valley.
-  h += 1.4 * Math.exp(-(((z + 42) / 15) ** 2)) * (0.75 + 0.25 * Math.sin(x * 0.03));
-  h -= 8.0 * smooth(-50, -85, z);
+  // Gentle organic meadow undulations.
+  h += 0.45 * Math.sin(x * 0.065 + 0.5) * Math.cos(z * 0.055 - 0.3);
+  h += 0.25 * Math.sin(x * 0.14 - z * 0.09 + 1.2);
 
-  // Mid ridges, crossing from both sides.
-  h += hill(x, z, -100, -138, 82, 40, 0.38, 22);
-  h += hill(x, z, 110, -168, 96, 50, -0.42, 25);
-  h += hill(x, z, -20, -235, 150, 55, 0.05, 25);
-  h += hill(x, z, 200, -300, 125, 70, -0.2, 36);
-  h += hill(x, z, -220, -290, 120, 62, 0.3, 32);
+  // Drop into the shadowed valley behind the focus meadow.
+  h -= 9.0 * smooth(-58, -96, z);
+
+  // Mid ridges, crossing from both sides above the focus hillside.
+  h += hill(x, z, -110, -148, 86, 44, 0.36, 28);
+  h += hill(x, z, 112, -168, 98, 52, -0.4, 28);
+  h += hill(x, z, -14, -238, 155, 58, 0.06, 29);
+  h += hill(x, z, 200, -300, 128, 70, -0.2, 38);
+  h += hill(x, z, -220, -290, 122, 64, 0.3, 36);
 
   // Far range.
   const far = smooth(-330, -580, z);
-  h += far * (62 + 20 * Math.sin(x * 0.007 + 1.1) + 10 * Math.sin(x * 0.019 + 0.3) + 5 * Math.sin(x * 0.043 + 2.0));
+  h += far * (68 + 20 * Math.sin(x * 0.007 + 1.1) + 10 * Math.sin(x * 0.019 + 0.3) + 5 * Math.sin(x * 0.043 + 2.0));
 
   // Small relief, stronger on the hills, with ridged gullies on the slopes.
-  const hills = smooth(-70, -200, z);
-  h += (fbm2(x * 0.045, z * 0.045, 3) - 0.5) * (0.9 + 3.0 * hills);
+  const hills = smooth(-75, -200, z);
+  h += (fbm2(x * 0.045, z * 0.045, 3) - 0.5) * (0.75 + 3.0 * hills);
   const rg = 1 - Math.abs(fbm2(x * 0.018 + 5, z * 0.03 - 3, 4) * 2 - 1);
   h += hills * rg * rg * 4.5;
   return h;

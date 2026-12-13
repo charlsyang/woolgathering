@@ -26,7 +26,7 @@ function flowerGeometry() {
 export function createFlowers(uniforms) {
   const root = [], params = [];
   const aMax = THREE.MathUtils.degToRad(42);
-  const bands = [[1.2, 9, 520], [9, 30, 2200], [30, 70, 1400]];
+  const bands = [[1.2, 9, 520], [9, 34, 2400], [34, 72, 1600]];
   for (const [r0, r1, count] of bands) {
     let placed = 0, tries = 0;
     while (placed < count && tries++ < count * 20) {

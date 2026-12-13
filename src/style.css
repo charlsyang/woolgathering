@@ -1,9 +1,6 @@
 :root {
   --ink: #fffaf0;
-  --ink-soft: rgba(255, 250, 240, 0.82);
-  --veil: rgba(52, 38, 72, 0.28);
-  --veil-line: rgba(255, 255, 255, 0.24);
-  --display: "Instrument Serif", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --display: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
   color-scheme: light;
 }
 
@@ -31,63 +28,6 @@ body {
   outline: none;
 }
 
-.top {
-  position: fixed;
-  left: 0;
-  right: 0;
-  top: 0;
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 16px;
-  padding: 18px 22px;
-  pointer-events: none;
-  text-shadow: 0 1px 14px rgba(40, 20, 60, 0.4);
-}
-
-.top h1 {
-  margin: 0;
-  font-weight: 400;
-  font-style: italic;
-  font-size: 28px;
-  letter-spacing: 0.01em;
-  line-height: 1;
-}
-
-.top p {
-  margin: 0;
-  font-size: 20px;
-  color: var(--ink-soft);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.hint {
-  position: fixed;
-  left: 16px;
-  right: 16px;
-  bottom: 28px;
-  margin: 0 auto;
-  width: fit-content;
-  max-width: calc(100% - 32px);
-  box-sizing: border-box;
-  padding: 9px 18px 10px;
-  border-radius: 999px;
-  background: var(--veil);
-  border: 1px solid var(--veil-line);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  font-size: 20px;
-  font-style: italic;
-  line-height: 1.15;
-  text-align: center;
-  text-wrap: balance;
-  pointer-events: none;
-  transition: opacity 0.6s ease;
-}
-
-.hint.off { opacity: 0; }
-
 .fallback {
   position: fixed;
   inset: 0;
@@ -102,7 +42,3 @@ body {
 }
 
 .fallback[hidden] { display: none; }
-
-@media (prefers-reduced-motion: reduce) {
-  .hint { transition: none; }
-}

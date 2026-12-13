@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import common from '../shaders/common.glsl?raw';
 import sheepVert from '../shaders/sheep.vert.glsl?raw';
 import sheepFrag from '../shaders/sheep.frag.glsl?raw';
-import { buildBody, buildHead, buildLeg } from './sheepGeometry.js';
+import { buildBody, buildHead, buildFrontLeg, buildHindLeg } from './sheepGeometry.js';
 import { HEAD_PIVOT, LEG_HIPS, SHEEP_SCALE } from './sheepShape.js';
 import { terrainHeight, terrainNormal } from '../world/heightfield.js';
 import { rnd, rr, clamp, smooth, wrapPi } from '../utils/random.js';
@@ -10,10 +10,48 @@ import { rnd, rr, clamp, smooth, wrapPi } from '../utils/random.js';
 const UP = new THREE.Vector3(0, 1, 0);
 const qY = new THREE.Quaternion(), qT = new THREE.Quaternion(), nTmp = new THREE.Vector3();
 
-// The stage: the part of the meadow we can see between the bank and the crest.
+// Expanded focus hillside: covers the sunlit sloping meadow (higher on the left)
+// between the foreground bank and the upper crest around z ≈ -54.
 function onStage(x, z) {
   const d = -z;
-  return d > 15 && d < 46 && Math.abs(x) < d * 0.42 - 1;
+  return d > 15 && d < 53 && Math.abs(x) < d * 0.48 - 1;
+}
+
+// 4-beat lateral-sequence quadruped gait:
+// Right Hind -> Right Front -> Left Hind -> Left Front.
+// Legs spend ~64% of the stride planted in stance and ~36% lifted in swing.
+const LEG_PHASE = [0.75, 0.25, 0.0, 0.5]; // FL, FR, BL, BR
+
+function evalLegGait(phase, isFront) {
+  const u = ((phase % 1) + 1) % 1;
+  const stanceFrac = 0.64;
+  let upper, lower;
+  if (u < stanceFrac) {
+    // Planted on ground, sweeping smoothly from forward reach (-rx) to rear push (+rx)
+    const t = u / stanceFrac;
+    const ease = t * t * (3 - 2 * t);
+    upper = -0.34 + 0.68 * (0.65 * t + 0.35 * ease);
+    // Slight weight-bearing yield near mid-stance; push-off extension near lift
+    if (isFront) {
+      lower = 0.04 + 0.08 * Math.sin(t * Math.PI) + 0.14 * smooth(0.75, 1.0, t);
+    } else {
+      lower = -0.05 + 0.16 * smooth(0.65, 1.0, t);
+    }
+  } else {
+    // Swing phase: lifted clear of the grass and swung forward
+    const t = (u - stanceFrac) / (1 - stanceFrac);
+    const arc = Math.sin(t * Math.PI);
+    const sweep = 0.5 - 0.5 * Math.cos(t * Math.PI);
+    upper = 0.34 - 0.68 * sweep - (isFront ? 0.10 : 0.08) * arc;
+    if (isFront) {
+      // Carpus ("knee") flexes backward (+rx) during swing to lift hoof
+      lower = 0.18 * (1 - t) + 0.62 * Math.pow(arc, 0.85);
+    } else {
+      // Hock flexes forward (-rx) as hind limb tucks forward under belly
+      lower = 0.11 * (1 - t) - 0.52 * Math.pow(arc, 0.85);
+    }
+  }
+  return { upper, lower };
 }
 
 export class Flock {
@@ -27,19 +65,23 @@ export class Flock {
       bodyFar: buildBody(0),
       head: [buildHead(false, quality.shells), buildHead(true, quality.shells)],
       headFar: [buildHead(false, 0), buildHead(true, 0)],
-      leg: [buildLeg(false), buildLeg(true)],
+      frontLeg: [buildFrontLeg(false), buildFrontLeg(true)],
+      hindLeg: [buildHindLeg(false), buildHindLeg(true)],
     };
     this.group = new THREE.Group();
 
-    this.makeFlock(-6, -24, 6);
-    this.makeFlock(10, -33, 7);
-    this.makeFlock(-14, -40, 4);
-    this.makeFlock(-70, -150, 9, true);
-    this.makeFlock(60, -165, 7, true);
+    // Distributed naturally across the broad, sloping sunlit focus hillside
+    this.makeFlock(-7, -23, 6);
+    this.makeFlock(-15, -39, 6);
+    this.makeFlock(10, -31, 6);
+    this.makeFlock(1, -43, 4);
+    // Distant flocks on the crossing mid-ridges
+    this.makeFlock(-74, -152, 8, true);
+    this.makeFlock(62, -166, 7, true);
   }
 
   makeFlock(x, z, n, far = false) {
-    const f = { x, z, hx: x, hz: z, gx: x, gz: z, timer: rr(8, 25), r: far ? 9 + n : 3.5 + n * 0.5, far };
+    const f = { x, z, hx: x, hz: z, gx: x, gz: z, timer: rr(10, 28), r: far ? 10 + n : 4.0 + n * 0.55, far };
     this.flocks.push(f);
     for (let i = 0; i < n; i++) {
       const a = rnd() * 6.283, d = Math.sqrt(rnd()) * f.r;
@@ -72,45 +114,72 @@ export class Flock {
     const head = new THREE.Mesh((far ? this.geo.headFar : this.geo.head)[dark], mat);
     headPivot.add(head);
     inner.add(headPivot);
-    const legs = LEG_HIPS.map((h) => {
-      const l = new THREE.Mesh(this.geo.leg[dark], mat);
-      l.position.set(...h);
-      inner.add(l);
-      return l;
+
+    // 2-segment articulated anatomical legs (indices 0,1 = front; 2,3 = hind)
+    const legs = LEG_HIPS.map((hip, idx) => {
+      const isFront = idx < 2;
+      const spec = isFront ? this.geo.frontLeg[dark] : this.geo.hindLeg[dark];
+      const upperPivot = new THREE.Group();
+      upperPivot.position.set(...hip);
+      const upperMesh = new THREE.Mesh(spec.upper, mat);
+      upperMesh.frustumCulled = false;
+      upperPivot.add(upperMesh);
+      const lowerPivot = new THREE.Group();
+      lowerPivot.position.set(0, spec.jointY, spec.jointZ);
+      const lowerMesh = new THREE.Mesh(spec.lower, mat);
+      lowerMesh.frustumCulled = false;
+      lowerPivot.add(lowerMesh);
+      upperPivot.add(lowerPivot);
+      inner.add(upperPivot);
+      return { upper: upperPivot, lower: lowerPivot, isFront, stanceBias: rr(-0.07, 0.07) };
     });
-    for (const m of [body, head, ...legs]) m.frustumCulled = false;
+    body.frustumCulled = false;
+    head.frustumCulled = false;
     this.group.add(root);
 
     let flock = opts.flock;
     if (!flock) {
-      let best = null, bd = 40;
+      let best = null, bd = 46;
       for (const f of this.flocks) {
         if (f.far) continue;
         const d = Math.hypot(f.x - x, f.z - z);
         if (d < bd) { bd = d; best = f; }
       }
-      flock = best || { x, z, hx: x, hz: z, gx: x, gz: z, timer: 1e9, r: 4, solo: true };
+      flock = best || { x, z, hx: x, hz: z, gx: x, gz: z, timer: 1e9, r: 5, solo: true };
     }
     const hatch = !!opts.hatch;
+    const initState = hatch ? 'hatch' : (rnd() < 0.55 ? 'graze' : rnd() < 0.8 ? 'grazeWalk' : 'idle');
+    const heading = opts.heading ?? rnd() * 6.283;
     const s = {
       root, inner, body, headPivot, head, legs, mat, x, z, dark,
-      heading: opts.heading ?? rnd() * 6.283,
-      speed: 0, walk: 0.6, state: hatch ? 'hatch' : (rnd() < 0.6 ? 'graze' : 'idle'),
-      timer: hatch ? 2.6 : rr(1, 8), tx: x, tz: z, flock, phase: rnd() * 6.283, sc,
-      hp: 0, hy: 0, seed: rnd() * 100, age: hatch ? 0 : 99, hatch,
-      pop: hatch ? 0.001 : 1, popV: hatch ? 4.2 : 0, fade: 1, hopY: 0, hopV: 0, leaving: false,
-      squash: 0, squashV: hatch ? -2.0 : 0,
+      heading, turnVel: 0,
+      speed: 0, targetSpeed: 0,
+      state: initState,
+      timer: hatch ? 1.55 : rr(1.5, 9),
+      tx: x, tz: z, flock,
+      phase: rnd(), // normalized 0..1 stride phase
+      strideRate: rr(0.92, 1.08),
+      sc,
+      hp: initState === 'graze' || initState === 'grazeWalk' ? 0.9 : 0,
+      hy: 0, lookTarget: rr(-0.45, 0.45), lookTimer: rr(1, 3.5),
+      seed: rnd() * 100, age: hatch ? 0 : 99, hatch,
+      // Hatch: jump happens simultaneously as head & legs pop out; no shaking.
+      pop: hatch ? 0.001 : 1, popV: hatch ? 5.2 : 0,
+      fade: 1,
+      hopY: 0, hopV: hatch ? 3.1 : 0, landedHatch: !hatch,
+      squash: 0, squashV: hatch ? 1.4 : 0,
+      leaving: false,
+      wanderSeed: rnd() * 6.283,
     };
     mat.uniforms.uFade.value = s.fade;
     this.sheep.push(s);
-    if (this.sheep.length > 56) {
+    if (this.sheep.length > 58) {
       const old = this.sheep.find((o) => !o.leaving && !o.hatch && !o.flock.far);
       if (old) old.leaving = true;
     }
     return s;
   }
 
-  // A condensed cloud piece becomes a sheep at exactly its pose.
   hatchFrom(piece) {
     const s = this.spawn(piece.p.x, piece.p.z, { hatch: true, heading: piece.heading, scale: piece.scale });
     this.place(s, 0, 0);
@@ -124,59 +193,150 @@ export class Flock {
       if (f.solo) continue;
       f.timer -= dt;
       if (f.timer < 0) {
-        f.timer = rr(18, 40);
-        const gx = f.hx + rr(-8, 8), gz = f.hz + rr(-6, 6);
+        f.timer = rr(20, 44);
+        const gx = f.hx + rr(-9, 9), gz = f.hz + rr(-7, 7);
         if (f.far || onStage(gx, gz)) { f.gx = gx; f.gz = gz; }
       }
       const dx = f.gx - f.x, dz = f.gz - f.z, d = Math.hypot(dx, dz);
-      if (d > 0.5) { f.x += dx / d * 0.25 * dt; f.z += dz / d * 0.25 * dt; }
+      if (d > 0.5) { f.x += dx / d * 0.22 * dt; f.z += dz / d * 0.22 * dt; }
     }
-    for (const s of this.sheep) this.think(s, dt);
-    // keep a little personal space
+
+    for (const s of this.sheep) this.think(s, dt, time);
+
+    // Soft personal space: gently steer/nudge sheep apart without stiff sliding.
     const sh = this.sheep;
     for (let i = 0; i < sh.length; i++) {
       for (let j = i + 1; j < sh.length; j++) {
         const a = sh[i], b = sh[j];
-        const ex = b.x - a.x, ez = b.z - a.z, d2 = ex * ex + ez * ez, min = 1.5 * (a.sc + b.sc) * 0.5;
+        const ex = b.x - a.x, ez = b.z - a.z, d2 = ex * ex + ez * ez;
+        const min = 1.45 * (a.sc + b.sc) * 0.5;
         if (d2 < min * min && d2 > 1e-4) {
-          const dl = Math.sqrt(d2), push = (min - dl) * 0.5 * Math.min(1, dt * 5) / dl;
+          const dl = Math.sqrt(d2);
+          const overlap = (min - dl) / min;
+          const push = (min - dl) * 0.45 * Math.min(1, dt * 3.5) / dl;
           if (a.state !== 'hatch') { a.x -= ex * push; a.z -= ez * push; }
           if (b.state !== 'hatch') { b.x += ex * push; b.z += ez * push; }
+          // Gently steer walking sheep around a stationary neighbor
+          if (a.state === 'walk' && overlap > 0.15) {
+            const away = Math.atan2(-ex, -ez);
+            a.turnVel += wrapPi(away - a.heading) * 1.4 * dt;
+          }
+          if (b.state === 'walk' && overlap > 0.15) {
+            const away = Math.atan2(ex, ez);
+            b.turnVel += wrapPi(away - b.heading) * 1.4 * dt;
+          }
         }
       }
     }
+
     for (let i = this.sheep.length - 1; i >= 0; i--) this.place(this.sheep[i], dt, time);
   }
 
-  think(s, dt) {
+  pickNextBehavior(s) {
+    const f = s.flock;
+    const distFlock = Math.hypot(f.x - s.x, f.z - s.z);
+    if (distFlock > f.r * 1.35) {
+      // Trot/walk smoothly back toward the flock
+      const a = Math.random() * 6.283, rad = Math.sqrt(Math.random()) * f.r * 0.85;
+      s.tx = f.x + Math.cos(a) * rad; s.tz = f.z + Math.sin(a) * rad;
+      s.state = 'walk';
+      s.timer = 14 + Math.random() * 14;
+      return;
+    }
+    const r = Math.random();
+    if (r < 0.42) {
+      // Quiet grazing in place
+      s.state = 'graze';
+      s.timer = 3.5 + Math.random() * 7.5;
+    } else if (r < 0.72) {
+      // Natural graze-shuffle: take 2-4 slow steps forward while keeping head low nibbling!
+      const drift = s.heading + (Math.random() - 0.5) * 1.3;
+      const stepDist = 1.1 + Math.random() * 2.2;
+      const nx = s.x + Math.sin(drift) * stepDist;
+      const nz = s.z + Math.cos(drift) * stepDist;
+      if (f.far || onStage(nx, nz)) {
+        s.tx = nx; s.tz = nz;
+        s.state = 'grazeWalk';
+        s.timer = 3.2 + Math.random() * 4.5;
+      } else {
+        s.state = 'graze';
+        s.timer = 3 + Math.random() * 5;
+      }
+    } else if (r < 0.86) {
+      // Alert idle: head up, glancing around naturally
+      s.state = 'idle';
+      s.timer = 2.2 + Math.random() * 4.5;
+      s.lookTarget = (Math.random() - 0.5) * 1.1;
+      s.lookTimer = 0.8 + Math.random() * 1.6;
+    } else {
+      // Unhurried stroll to a fresh patch inside the flock
+      const a = Math.random() * 6.283, rad = Math.sqrt(Math.random()) * f.r;
+      const nx = f.x + Math.cos(a) * rad, nz = f.z + Math.sin(a) * rad;
+      if (f.far || onStage(nx, nz)) {
+        s.tx = nx; s.tz = nz;
+        s.state = 'walk';
+        s.timer = 6 + Math.random() * 10;
+      } else {
+        s.state = 'graze';
+        s.timer = 3 + Math.random() * 5;
+      }
+    }
+  }
+
+  think(s, dt, time) {
     s.age += dt;
     s.timer -= dt;
     if (s.state === 'hatch') {
       s.speed = 0;
-      if (s.timer < 0) { s.state = 'idle'; s.timer = rr(0.5, 2); }
+      s.turnVel = 0;
+      if (s.timer < 0) {
+        s.state = 'idle';
+        s.timer = rr(1.0, 2.4);
+        s.lookTarget = rr(-0.55, 0.55);
+      }
       return;
     }
-    if (s.state === 'walk') {
+
+    if (s.state === 'walk' || s.state === 'grazeWalk') {
       const dx = s.tx - s.x, dz = s.tz - s.z, dist = Math.hypot(dx, dz);
-      const da = wrapPi(Math.atan2(dx, dz) - s.heading);
-      s.heading += clamp(da, -1.8 * dt, 1.8 * dt);
-      s.walk = dist > 8 ? 1.4 : 0.55;
-      s.speed += (s.walk * Math.max(0.15, Math.cos(da)) - s.speed) * Math.min(1, dt * 3);
-      if (dist < 0.7 || s.timer < 0) { s.state = Math.random() < 0.7 ? 'graze' : 'idle'; s.timer = 2.5 + Math.random() * 8; }
+      // Organic curved wandering arc instead of straight-line travel
+      const arcBias = Math.sin(time * 0.45 + s.wanderSeed) * 0.22 * smooth(1.2, 4.5, dist);
+      const desired = Math.atan2(dx, dz) + arcBias;
+      const da = wrapPi(desired - s.heading);
+
+      // Smooth spring-damped angular velocity so turning eases in & out organically
+      const turnK = s.state === 'grazeWalk' ? 3.2 : 4.8;
+      const maxTurn = s.state === 'grazeWalk' ? 0.9 : 1.45;
+      const desiredTurnVel = clamp(da * turnK * 0.45, -maxTurn, maxTurn);
+      s.turnVel += (desiredTurnVel - s.turnVel) * Math.min(1, dt * 4.2);
+      s.heading = wrapPi(s.heading + s.turnVel * dt);
+
+      // Slope modulation: slightly slower uphill, comfortable pace downhill
+      const fwdSlope = (terrainHeight(s.x + Math.sin(s.heading) * 0.5, s.z + Math.cos(s.heading) * 0.5) - terrainHeight(s.x, s.z)) * 2.0;
+      const slopeFactor = clamp(1 - fwdSlope * 0.55, 0.65, 1.2);
+      const align = Math.max(0.18, Math.pow(Math.max(0, Math.cos(da)), 1.3));
+      const decel = smooth(0.25, 1.4, dist);
+      const baseSpd = s.state === 'grazeWalk' ? 0.34 : (dist > 9 ? 1.18 : 0.62);
+      // Slight rhythmic step-to-step cadence modulation
+      const cadence = 0.92 + 0.08 * Math.sin(s.phase * Math.PI * 4);
+      s.targetSpeed = baseSpd * slopeFactor * align * decel * cadence;
+      s.speed += (s.targetSpeed - s.speed) * Math.min(1, dt * 2.8);
+
+      if (dist < 0.55 || s.timer < 0) this.pickNextBehavior(s);
     } else {
-      s.speed += (0 - s.speed) * Math.min(1, dt * 4);
-      if (s.timer < 0) {
-        const f = s.flock, far = Math.hypot(f.x - s.x, f.z - s.z) > f.r * 1.4;
-        if (far || Math.random() < 0.5) {
-          const a = Math.random() * 6.283, rad = Math.sqrt(Math.random()) * f.r;
-          s.tx = f.x + Math.cos(a) * rad; s.tz = f.z + Math.sin(a) * rad;
-          s.state = 'walk'; s.timer = far ? 40 : 5 + Math.random() * 9;
-        } else {
-          s.state = s.state === 'graze' ? 'idle' : 'graze';
-          s.timer = 2 + Math.random() * 7;
+      s.turnVel *= Math.exp(-dt * 5.0);
+      s.heading = wrapPi(s.heading + s.turnVel * dt);
+      s.speed += (0 - s.speed) * Math.min(1, dt * 3.6);
+      if (s.state === 'idle') {
+        s.lookTimer -= dt;
+        if (s.lookTimer < 0) {
+          s.lookTimer = rr(1.2, 3.0);
+          s.lookTarget = (Math.random() < 0.3 ? 0 : (Math.random() - 0.5) * 1.25);
         }
       }
+      if (s.timer < 0) this.pickNextBehavior(s);
     }
+
     s.x += Math.sin(s.heading) * s.speed * dt;
     s.z += Math.cos(s.heading) * s.speed * dt;
   }
@@ -184,7 +344,7 @@ export class Flock {
   place(s, dt, time) {
     const gy = terrainHeight(s.x, s.z);
     terrainNormal(s.x, s.z, nTmp);
-    nTmp.lerp(UP, 0.4).normalize();
+    nTmp.lerp(UP, 0.38).normalize();
     qT.setFromUnitVectors(UP, nTmp);
     qY.setFromAxisAngle(UP, s.heading);
     qT.multiply(qY);
@@ -193,26 +353,25 @@ export class Flock {
     s.root.scale.setScalar(s.sc);
     s.mat.uniforms.uRoot.value.set(s.x, gy, s.z);
 
-    // Hatching: the fleece is already solid in place; head and legs pop out of it.
-    let partScale = 1, headOut = 0;
-    if (s.hatch && s.age < 2.8) {
+    // Hatching: jump + head/legs popping out happen simultaneously (no shaking!).
+    let partScale = 1, headOut = 0, hatchTuck = 0;
+    if (s.hatch && s.age < 2.2) {
       s.fade = 1;
-      const t = s.age - 0.06;
-      if (t > 0) {
-        s.popV += (180 * (1 - s.pop) - 10.5 * s.popV) * dt;
-        s.pop += s.popV * dt;
-      }
-      s.squashV += (-130 * s.squash - 9.5 * s.squashV) * dt;
+      s.popV += (185 * (1 - s.pop) - 11.5 * s.popV) * dt;
+      s.pop += s.popV * dt;
+      s.squashV += (-130 * s.squash - 10 * s.squashV) * dt;
       s.squash += s.squashV * dt;
       partScale = Math.max(0.001, s.pop);
       headOut = (1 - Math.min(1, s.pop)) * 0.24;
-      if (s.age > 0.58 && s.age < 0.6 + dt) s.hopV = 2.4;
+      // Legs unfold from tucked to extended during the simultaneous hop
+      hatchTuck = Math.max(0, 1 - s.pop);
     } else if (s.hatch) {
       s.hatch = false;
       s.fade = 1;
       s.squash = 0;
       partScale = 1;
     }
+
     if (s.leaving) {
       s.fade = Math.max(0, s.fade - dt * 1.4);
       if (s.fade <= 0.01) {
@@ -225,35 +384,78 @@ export class Flock {
     }
     s.mat.uniforms.uFade.value = s.fade;
 
-    if (s.hopY > 0 || s.hopV > 0) {
-      s.hopV -= 18 * dt; s.hopY += s.hopV * dt;
-      if (s.hopY < 0) { s.hopY = 0; s.hopV = 0; }
+    // Jump physics (runs during hatch simultaneously with legs & head emerging)
+    if (dt > 0 && (s.hopY > 0 || s.hopV > 0)) {
+      s.hopV -= 19 * dt;
+      s.hopY += s.hopV * dt;
+      if (s.hopY < 0) {
+        s.hopY = 0;
+        if (!s.landedHatch) {
+          s.landedHatch = true;
+          s.squashV -= 2.2; // soft landing cushion, no shaking
+        }
+        s.hopV = 0;
+      }
     }
 
-    const moving = Math.min(1, s.speed / 0.5);
-    s.phase += s.speed * 9.0 / s.sc * dt;
-    const sw = Math.sin(s.phase) * 0.42 * moving;
-    s.legs[0].rotation.x = sw; s.legs[1].rotation.x = -sw; s.legs[2].rotation.x = -sw; s.legs[3].rotation.x = sw;
-    // Legs extend downward from the fleece belly as they pop out.
-    for (const l of s.legs) l.scale.set(0.65 + 0.35 * Math.min(1.15, partScale), partScale, 0.65 + 0.35 * Math.min(1.15, partScale));
+    // 4-beat lateral gait with articulated carpus/hock flexion & body weight transfer
+    const moving = smooth(0.02, 0.32, s.speed);
+    const strideFreq = (s.speed * 1.48 / s.sc) * s.strideRate;
+    s.phase = (s.phase + strideFreq * dt) % 1;
+
+    for (let i = 0; i < 4; i++) {
+      const leg = s.legs[i];
+      const g = evalLegGait(s.phase + LEG_PHASE[i], leg.isFront);
+      // Standing pose has subtle natural per-leg stagger instead of rigid symmetry
+      const restU = leg.stanceBias;
+      const restL = leg.isFront ? 0.03 : -0.02;
+      // During the hatch hop, legs kick gently from tucked to poised for landing
+      const airKickU = s.hopY > 0.01 ? (leg.isFront ? -0.35 : 0.3) * Math.min(1, s.hopY * 3.5) : 0;
+      const airKickL = s.hopY > 0.01 ? (leg.isFront ? 0.65 : -0.45) * Math.min(1, s.hopY * 3.5) : 0;
+      leg.upper.rotation.x = restU + (g.upper - restU) * moving + airKickU;
+      leg.lower.rotation.x = restL + (g.lower - restL) * moving + airKickL + (leg.isFront ? 0.6 : -0.5) * hatchTuck;
+
+      const wScale = 0.65 + 0.35 * Math.min(1.12, partScale);
+      leg.upper.scale.set(wScale, partScale, wScale);
+    }
+
+    // Subtle body weight shift (vertical bob, hip/shoulder roll, breathing)
+    const bob = Math.abs(Math.sin(s.phase * Math.PI * 2)) * 0.018 * moving;
+    const roll = Math.sin(s.phase * Math.PI * 2) * 0.032 * moving;
+    const pitchWalk = Math.cos(s.phase * Math.PI * 2) * 0.018 * moving;
+    const breathe = Math.sin(time * 1.6 + s.seed) * 0.008;
+    s.inner.position.y = s.hopY + bob;
+    s.inner.rotation.set(pitchWalk, 0, roll);
+
     s.headPivot.scale.setScalar(partScale);
     s.headPivot.position.z = HEAD_PIVOT[2] - headOut;
-    const sq = s.squash || 0;
-    s.body.scale.set(1 - sq * 0.45, 1 + sq * 0.75, 1 - sq * 0.45);
+    const sq = (s.squash || 0) + breathe;
+    s.body.scale.set(1 - sq * 0.42, 1 + sq * 0.68, 1 - sq * 0.42);
 
-    const shakeT = s.age - 1.1;
-    const shake = s.age < 3 && shakeT > 0 ? Math.sin(shakeT * 30) * 0.12 * Math.max(0, 1 - shakeT / 0.9) : 0;
-    s.inner.position.y = s.hopY + Math.abs(Math.sin(s.phase)) * 0.02 * moving;
-    s.inner.rotation.z = shake;
-
+    // Lifelike head motion: head leads turns, munches rhythmically while grazing,
+    // bobs gently while walking, and glances around with natural pauses when idle.
     let hp, hy;
-    if (s.state === 'graze') { hp = 0.95 + Math.sin(time * 6 + s.seed) * 0.04; hy = Math.sin(time * 0.5 + s.seed) * 0.2; }
-    else if (s.state === 'walk') { hp = 0.12 + Math.sin(s.phase * 2) * 0.03; hy = 0; }
-    else if (s.state === 'hatch') { hp = -0.15; hy = Math.sin(s.age * 2.2) * 0.35 * smooth(1.6, 2.2, s.age); }
-    else { hp = -0.05; hy = Math.sin(time * 0.4 + s.seed) * 0.5; }
-    s.hp += (hp - s.hp) * Math.min(1, dt * 3);
-    s.hy += (hy - s.hy) * Math.min(1, dt * 2.5);
-    s.headPivot.rotation.set(s.hp, s.hy, 0, 'YXZ');
+    const turnLead = clamp(s.turnVel * 0.42, -0.55, 0.55);
+    if (s.state === 'graze' || s.state === 'grazeWalk') {
+      // Nibbling grass: rhythmic chew bursts with brief pauses
+      const munchBurst = smooth(0.25, 0.55, Math.sin(time * 0.9 + s.seed) * 0.5 + 0.5);
+      const chew = Math.sin(time * 7.2 + s.seed) * 0.042 * munchBurst;
+      hp = (s.state === 'grazeWalk' ? 0.78 : 0.94) + chew;
+      hy = turnLead * 0.6 + Math.sin(time * 0.65 + s.seed) * 0.22;
+    } else if (s.state === 'walk') {
+      // Natural slight head bob synced to front footsteps + looking into turns
+      hp = 0.14 + Math.sin(s.phase * Math.PI * 4 - 0.6) * 0.045 * moving;
+      hy = turnLead + Math.sin(time * 0.5 + s.seed) * 0.12;
+    } else if (s.state === 'hatch') {
+      hp = -0.14 + 0.14 * smooth(0.35, 0.95, s.age);
+      hy = Math.sin(s.age * 2.1) * 0.28 * smooth(0.55, 1.1, s.age);
+    } else {
+      hp = -0.06 + Math.sin(time * 0.5 + s.seed) * 0.05;
+      hy = s.lookTarget;
+    }
+    s.hp += (hp - s.hp) * Math.min(1, dt * 3.4);
+    s.hy += (hy - s.hy) * Math.min(1, dt * 3.0);
+    s.headPivot.rotation.set(s.hp, s.hy, -s.hy * 0.12, 'YXZ');
   }
 
   shadowCasters(out) {

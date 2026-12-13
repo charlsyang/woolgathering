@@ -77,9 +77,9 @@ export function createGrass(uniforms, total) {
   const aMax = THREE.MathUtils.degToRad(44);
   const near = { root: [], shape: [], motion: [] };
   const far = { root: [], shape: [], motion: [] };
-  placeBand(near, Math.round(total * 0.26), 0.6, 10, 1e9, aMax);
-  placeBand(far, Math.round(total * 0.46), 10, 32, 1e9, aMax);
-  placeBand(far, Math.round(total * 0.28), 32, 80, 58, aMax);
+  placeBand(near, Math.round(total * 0.23), 0.6, 10, 1e9, aMax);
+  placeBand(far, Math.round(total * 0.44), 10, 34, 1e9, aMax);
+  placeBand(far, Math.round(total * 0.33), 34, 86, 62, aMax);
 
   const mat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,

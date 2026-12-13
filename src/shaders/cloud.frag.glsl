@@ -1,6 +1,6 @@
 precision highp sampler3D;
-#define MAX_OBJ 12
-#define MAX_BLOBS 112
+#define MAX_OBJ 18
+#define MAX_BLOBS 176
 
 uniform sampler2D uDepth;
 uniform sampler3D uNoise;
@@ -11,8 +11,9 @@ uniform float uFar;
 uniform int uObjCount;
 uniform vec4 uObjA[MAX_OBJ]; // centre xyz, bound radius
 uniform vec4 uObjB[MAX_OBJ]; // blob start, blob count, alpha, firmness
-uniform vec4 uObjC[MAX_OBJ]; // size, smooth k, density scale, seed
-uniform vec4 uObjD[MAX_OBJ]; // base altitude, is cloud, cos heading, sin heading
+uniform vec4 uObjC[MAX_OBJ]; // size, smooth k, noiseFreq, seed
+uniform vec4 uObjD[MAX_OBJ]; // base altitude, flatBase (0..1), cos heading, sin heading
+uniform vec4 uObjE[MAX_OBJ]; // looseness (0..1), densityMult, stretchX
 uniform vec4 uBlobs[MAX_BLOBS];
 uniform vec4 uNeckA;
 uniform vec4 uNeckB;
@@ -65,39 +66,52 @@ float objSdf(int o, vec3 p) {
     vec3 m = mix(uNeckA.xyz, uNeckB.xyz, 0.55);
     float neck = min(sdRoundCone(p, uNeckA.xyz, m, uNeckA.w, uNeckInfo.y),
                      sdRoundCone(p, m, uNeckB.xyz, uNeckInfo.y, uNeckB.w));
-    d = smin(d, neck, k * 0.6);
+    d = smin(d, neck, k * 0.65);
   }
   return d;
 }
 
-// Density of object o at p. Clouds get billowy Perlin-Worley erosion; as
-// firmness rises the same field tightens into a dense fleece with fine curls.
+// Density of object o at p.
+// - Dense cumulus: crisp billowy Perlin-Worley erosion on a flat base.
+// - Ethereal misty veils (looseness -> 1): soft unbounded edges, stretched
+//   wind-sheared wispy filaments that connect denser clouds like fog/smoke.
+// - Condensing cloud pieces (firm -> 1): smoothly tighten into dense fleece.
 float density(int o, vec3 p, bool detail) {
   vec4 C = uObjC[o];
+  vec4 E = uObjE[o];
   float size = C.x;
   float firm = uObjB[o].w;
+  float loose = E.x;
   float sdf = objSdf(o, p);
-  float margin = mix(0.75, 0.12, firm) * size;
+  float margin = mix(mix(0.78, 1.45, loose), 0.12, firm) * size;
   if (sdf > margin) return 0.0;
+
   vec3 local = (p - uObjA[o].xyz) / size;
-  vec3 q = local * C.z + C.w * 7.31 + vec3(uTime * 0.008, 0.0, uTime * 0.003);
+  vec3 drift = vec3(uTime * mix(0.008, 0.018, loose), 0.0, uTime * 0.003);
+  vec3 stretched = vec3(local.x * E.z, local.y * mix(1.0, 1.45, loose), local.z);
+  vec3 q = stretched * C.z + C.w * 7.31 + drift;
   vec4 n = texture(uNoise, q);
   float base = -sdf / size;
   float wf = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
-  float cloud = base + (n.r - 0.5) * 0.96 + (wf - 0.5) * 0.32;
+
+  // Looser clouds get stronger billowing turbulence & softer radial feathering
+  float turb = mix(0.94, 1.45, loose);
+  float cloud = base * mix(1.0, 0.62, loose) + (n.r - mix(0.5, 0.54, loose)) * turb + (wf - 0.5) * mix(0.3, 0.48, loose);
   if (detail) {
-    vec4 n2 = texture(uNoise, q * 3.8 + vec3(0.0, uTime * 0.012, 0.0));
+    vec4 n2 = texture(uNoise, q * mix(3.8, 2.8, loose) + vec3(0.0, uTime * 0.012, 0.0));
     float det = n2.g * 0.6 + n2.b * 0.4;
-    cloud -= (1.0 - det) * 0.34 * (1.0 - smoothstep(0.0, 0.48, cloud));
+    cloud -= (1.0 - det) * mix(0.32, 0.45, loose) * (1.0 - smoothstep(0.0, mix(0.46, 0.72, loose), cloud));
   }
-  // Cumulus sit on a flat, soft base.
+  if (loose > 0.35) {
+    // Feather ethereal mist/smoke gently so it never looks like a bounded blob
+    cloud = smoothstep(0.0, 0.85, cloud) * cloud;
+  }
   if (uObjD[o].y > 0.5) {
     float hRel = (p.y - uObjD[o].x) / size;
-    cloud -= smoothstep(0.35, -0.15, hRel) * 0.8;
+    cloud -= smoothstep(0.35, -0.15, hRel) * 0.8 * uObjD[o].y;
     cloud += smoothstep(0.6, 2.5, hRel) * 0.05;
   }
   if (firm > 0.001) {
-    // Rotate into the sheep frame so the curls ride with the body.
     vec2 cs = uObjD[o].zw;
     vec3 sp = vec3(local.x * cs.x - local.z * cs.y, local.y, local.x * cs.y + local.z * cs.x);
     vec4 nw = texture(uNoise, sp * 1.1 + C.w);
@@ -106,7 +120,7 @@ float density(int o, vec3 p, bool detail) {
     float wool = base * 1.6 + (curls - 0.55) * 0.2;
     cloud = mix(cloud, wool, smoothstep(0.0, 0.85, firm));
   }
-  float scale = mix(1.0, 26.0, firm * firm * firm);
+  float scale = mix(1.0, 26.0, firm * firm * firm) * mix(E.y, 1.0, firm);
   return clamp(cloud, 0.0, 1.0) * scale;
 }
 
@@ -147,7 +161,6 @@ void main() {
     sceneT = viewZ / cosF;
   }
 
-  // Gather the objects this ray passes through, front to back.
   float tn[MAX_OBJ];
   float tf[MAX_OBJ];
   int ids[MAX_OBJ];
@@ -189,25 +202,27 @@ void main() {
     if (k >= count || T < 0.02) break;
     int o = ids[k];
     vec4 C = uObjC[o];
+    vec4 E = uObjE[o];
     float size = C.x;
     float firm = uObjB[o].w;
     float alpha = uObjB[o].z;
-    float isCloud = uObjD[o].y;
+    float loose = E.x;
+    float isFlat = uObjD[o].y;
     float chord = tf[k] - tn[k];
     if (chord <= 0.0) continue;
-    float ds = chord / float(uSteps);
+    int objSteps = loose > 0.6 ? max(20, uSteps * 2 / 3) : uSteps;
+    float ds = chord / float(objSteps);
     float t = tn[k] + ds * jitter;
-    float ext = mix(5.5, 9.0, firm) / size;
+    float ext = mix(mix(5.5, 2.2, loose), 9.0, firm) / size;
     vec3 albedo = mix(vec3(1.0), vec3(0.8, 0.74, 0.64), firm);
     float lightStep0 = size * mix(0.2, 0.03, firm);
     float baseY = uObjD[o].x;
 
     for (int i = 0; i < 96; i++) {
-      if (i >= uSteps || T < 0.02) break;
+      if (i >= objSteps || T < 0.02) break;
       vec3 p = ro + rd * t;
       float dens = density(o, p, true) * alpha;
       if (dens > 0.001) {
-        // Light march toward the sun.
         float od = 0.0;
         float ls = lightStep0;
         vec3 lp = p;
@@ -218,19 +233,19 @@ void main() {
           ls *= 1.6;
         }
         od *= ext * alpha;
-        // Multiple scattering approximation (three octaves).
         float sun = 0.0;
         float a = 1.0, b = 1.0, c = 1.0;
         for (int m = 0; m < 3; m++) {
-          float ph = mix(hg(mu, mix(0.6, 0.15, firm) * c), hg(mu, -0.25 * c), 0.35);
+          float gFwd = mix(mix(0.6, 0.72, loose), 0.15, firm);
+          float ph = mix(hg(mu, gFwd * c), hg(mu, -0.25 * c), 0.35);
           sun += a * exp(-od * b) * ph;
           a *= 0.55; b *= 0.4; c *= 0.6;
         }
         float powder = 1.0 - exp(-dens * ext * size * 0.6);
-        sun *= mix(1.0, mix(0.55, 1.0, powder), 0.7) * mix(1.0, 0.6, firm);
-        float hRel = isCloud > 0.5 ? clamp((p.y - baseY) / (size * 3.0), 0.0, 1.0) : clamp((p.y - uObjA[o].y) / (size * 2.0) + 0.5, 0.0, 1.0);
-        vec3 amb = mix(uGroundBounce * 1.2 + vec3(0.14, 0.09, 0.18), uSkyAmbient * 1.15, hRel);
-        vec3 S = albedo * (uSunColor * sun * 1.3 + amb);
+        sun *= mix(1.0, mix(0.55, 1.0, powder), 0.7 * (1.0 - loose * 0.7)) * mix(1.0, 0.6, firm);
+        float hRel = isFlat > 0.5 ? clamp((p.y - baseY) / (size * 3.0), 0.0, 1.0) : clamp((p.y - uObjA[o].y) / (size * 2.0) + 0.5, 0.0, 1.0);
+        vec3 amb = mix(uGroundBounce * 1.15 + vec3(0.14, 0.09, 0.19), uSkyAmbient * 1.2, hRel);
+        vec3 S = albedo * (uSunColor * sun * mix(1.3, 1.05, loose) + amb);
         float sig = dens * ext;
         float Ts = exp(-sig * ds);
         float Tprev = T;
@@ -245,7 +260,6 @@ void main() {
   float a = 1.0 - T;
   float tAvg = a > 1e-4 ? depthAcc / a : 0.0;
   if (a > 1e-4) {
-    // Aerial perspective, applied to the premultiplied colour.
     vec3 hp = ro + rd * tAvg;
     vec3 hazed = applyHaze(col / a, hp, ro);
     col = hazed * a;

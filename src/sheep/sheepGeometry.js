@@ -165,22 +165,178 @@ export function buildHead(dark, shells) {
   return merge(parts);
 }
 
-export function buildLeg(dark) {
-  const skin = dark ? new THREE.Color(0.055, 0.044, 0.04) : new THREE.Color(0.36, 0.31, 0.27);
-  const hoof = new THREE.Color(0.025, 0.02, 0.018);
-  // Subtle natural taper: fuller upper leg, gentle knee, narrow ankle, firm hoof.
-  const pts = [
-    new THREE.Vector2(0.001, -LEG_LENGTH),
-    new THREE.Vector2(0.029, -LEG_LENGTH),
-    new THREE.Vector2(0.028, -LEG_LENGTH * 0.84),
-    new THREE.Vector2(0.025, -LEG_LENGTH * 0.62),
-    new THREE.Vector2(0.031, -LEG_LENGTH * 0.44),
-    new THREE.Vector2(0.035, -LEG_LENGTH * 0.2),
-    new THREE.Vector2(0.043, 0.02),
-    new THREE.Vector2(0.001, 0.02),
-  ];
-  const g = new THREE.LatheGeometry(pts, 10);
-  return merge([setAttrs(g, (x, y, z, c) => {
-    c.copy(skin).lerp(hoof, THREE.MathUtils.smoothstep(-y, LEG_LENGTH - 0.055, LEG_LENGTH - 0.028));
+// Sweeps elliptical anatomical cross-sections along a limb axis with subtle
+// posterior tendon narrowing so the bone/tendon silhouette reads cleanly.
+function buildSweptLimb(sections, radialSegs = 16) {
+  const rings = sections.length;
+  const pos = [];
+  const idx = [];
+  for (let r = 0; r < rings; r++) {
+    const [cy, cz, rx, rz, rearPinch = 0] = sections[r];
+    for (let c = 0; c < radialSegs; c++) {
+      const a = (c / radialSegs) * Math.PI * 2;
+      const ca = Math.cos(a), sa = Math.sin(a); // ca -> x, sa -> +z (front)
+      // Gently narrow the back half (sa < 0) to suggest the flexor / Achilles tendon
+      const pinch = sa < 0 ? 1 - rearPinch * (-sa) : 1;
+      pos.push(ca * rx * pinch, cy, cz + sa * rz);
+    }
+  }
+  for (let r = 0; r < rings - 1; r++) {
+    for (let c = 0; c < radialSegs; c++) {
+      const cn = (c + 1) % radialSegs;
+      const a = r * radialSegs + c;
+      const b = r * radialSegs + cn;
+      const d = (r + 1) * radialSegs + c;
+      const e = (r + 1) * radialSegs + cn;
+      idx.push(a, b, d, b, e, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+// One symmetrical cloven hoof: two pointed keratin claws (digits III & IV)
+// separated by an interdigital cleft, plus two small caudal dewclaws.
+function buildClovenHoof(topY, soleY, centerZ, dewY, dewZ, hoofColor, skinColor) {
+  const parts = [];
+  const h = topY - soleY;
+  for (const side of [-1, 1]) {
+    // Each claw is a swept wedge: flat inner cleft wall, convex outer wall,
+    // tapering forward to a neat rounded toe tip on the sole.
+    const claw = new THREE.SphereGeometry(1, 10, 8);
+    const p = claw.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      // Flatten the bottom sole
+      if (y < -0.35) y = -0.35 + (y + 0.35) * 0.15;
+      // Flatten the inner interdigital wall facing x = 0
+      const inner = x * side < 0;
+      if (inner) x *= 0.42;
+      // Taper slightly forward toward the toe (+z) and narrow near top
+      const down = (1 - y) * 0.5; // 0 top .. 1 sole
+      const sx = 0.0115 * (0.85 + 0.25 * down) * (1 - 0.32 * Math.max(0, z));
+      const sy = h * 0.72;
+      const sz = 0.023 * (0.78 + 0.38 * down);
+      const fwdShift = down * 0.012;
+      p.setXYZ(
+        i,
+        side * 0.0112 + x * sx,
+        soleY + h * 0.46 + y * sy,
+        centerZ + 0.011 + fwdShift + z * sz,
+      );
+    }
+    claw.computeVertexNormals();
+    parts.push(setAttrs(claw, (x, y, z, c) => {
+      const wear = THREE.MathUtils.smoothstep(y, soleY, topY);
+      c.copy(hoofColor).multiplyScalar(0.85 + 0.35 * wear);
+    }, 0, 0));
+
+    // Vestigial posterior dewclaw (digits II & V) tucked behind the fetlock
+    const dew = new THREE.ConeGeometry(0.0052, 0.014, 6);
+    dew.rotateX(Math.PI + 0.45);
+    dew.translate(side * 0.0125, dewY, dewZ);
+    parts.push(setAttrs(dew, (x, y, z, c) => c.copy(hoofColor).lerp(skinColor, 0.25), 0, 0));
+  }
+  return parts;
+}
+
+// Anatomically sculpted, 2-segment articulated ovine forelimb:
+// upper forearm -> carpus ("knee") hinge -> slender cannon -> fetlock ->
+// angled pastern -> cloven two-toed hoof + dewclaws.
+export function buildFrontLeg(dark) {
+  const skin = dark ? new THREE.Color(0.055, 0.044, 0.04) : new THREE.Color(0.42, 0.36, 0.30);
+  const jointTint = dark ? new THREE.Color(0.075, 0.06, 0.055) : new THREE.Color(0.36, 0.31, 0.26);
+  const hoof = dark ? new THREE.Color(0.022, 0.018, 0.016) : new THREE.Color(0.09, 0.075, 0.062);
+
+  const jointY = -0.105;
+  const jointZ = -0.012;
+  const lowerLen = LEG_LENGTH + jointY; // 0.175
+
+  const upperGeo = buildSweptLimb([
+    [0.042, 0.010, 0.001, 0.001, 0.0],
+    [0.036, 0.010, 0.040, 0.048, 0.05],
+    [0.000, 0.002, 0.035, 0.043, 0.08],
+    [-0.044, -0.006, 0.028, 0.034, 0.12],
+    [-0.082, -0.011, 0.023, 0.028, 0.14],
+    [jointY, jointZ + 0.003, 0.026, 0.031, 0.08], // prominent carpus ("knee")
+    [jointY - 0.014, jointZ, 0.020, 0.024, 0.10],
+    [jointY - 0.018, jointZ, 0.001, 0.001, 0.0],
+  ], 14);
+  const upper = merge([setAttrs(upperGeo, (x, y, z, c) => {
+    const t = THREE.MathUtils.smoothstep(-y, 0.06, -jointY);
+    c.copy(skin).lerp(jointTint, t * 0.5);
   }, 0, 0)]);
+
+  const lowerShaft = buildSweptLimb([
+    [0.016, 0.002, 0.001, 0.001, 0.0],
+    [0.010, 0.002, 0.023, 0.027, 0.08],       // knee socket overlap
+    [-0.016, -0.002, 0.018, 0.024, 0.18],     // proximal cannon (metacarpus)
+    [-0.056, -0.004, 0.017, 0.023, 0.22],     // slender cannon + flexor tendon
+    [-0.092, -0.005, 0.019, 0.025, 0.16],     // distal cannon flare
+    [-0.114, -0.010, 0.023, 0.029, 0.06],     // fetlock joint (caudal sesamoids)
+    [-0.132, 0.003, 0.018, 0.022, 0.10],      // pastern angled forward ~48°
+    [-0.148, 0.015, 0.020, 0.024, 0.05],      // coronary band
+    [-0.156, 0.018, 0.001, 0.001, 0.0],
+  ], 14);
+  const lowerParts = [
+    setAttrs(lowerShaft, (x, y, z, c) => {
+      const k = THREE.MathUtils.smoothstep(-y, 0.10, 0.15);
+      c.copy(skin).lerp(jointTint, k * 0.45);
+    }, 0, 0),
+    ...buildClovenHoof(-0.144, -lowerLen, 0.016, -0.118, -0.028, hoof, skin),
+  ];
+  const lower = merge(lowerParts);
+  return { upper, lower, jointY, jointZ };
+}
+
+// Anatomically sculpted, 2-segment articulated ovine hindlimb:
+// muscular gaskin angled back -> prominent point of hock (tarsus/calcaneus) ->
+// slender metatarsal cannon angling gently forward -> fetlock -> pastern -> cloven hoof.
+export function buildHindLeg(dark) {
+  const skin = dark ? new THREE.Color(0.055, 0.044, 0.04) : new THREE.Color(0.42, 0.36, 0.30);
+  const jointTint = dark ? new THREE.Color(0.075, 0.06, 0.055) : new THREE.Color(0.36, 0.31, 0.26);
+  const hoof = dark ? new THREE.Color(0.022, 0.018, 0.016) : new THREE.Color(0.09, 0.075, 0.062);
+
+  const jointY = -0.096;
+  const jointZ = -0.044;
+  const lowerLen = LEG_LENGTH + jointY; // 0.184
+
+  const upperGeo = buildSweptLimb([
+    [0.050, 0.020, 0.001, 0.001, 0.0],
+    [0.042, 0.018, 0.046, 0.064, 0.10],        // muscular upper gaskin / thigh
+    [0.004, 0.005, 0.040, 0.054, 0.14],
+    [-0.038, -0.015, 0.030, 0.042, 0.22],      // crus / tibia + Achilles tendon
+    [-0.072, -0.034, 0.024, 0.034, 0.24],
+    [jointY, jointZ - 0.005, 0.024, 0.038, 0.28], // sharp point of hock (calcaneus)
+    [jointY - 0.014, jointZ + 0.002, 0.020, 0.026, 0.14],
+    [jointY - 0.018, jointZ + 0.003, 0.001, 0.001, 0.0],
+  ], 14);
+  const upper = merge([setAttrs(upperGeo, (x, y, z, c) => {
+    const t = THREE.MathUtils.smoothstep(-y, 0.05, -jointY);
+    c.copy(skin).lerp(jointTint, t * 0.5);
+  }, 0, 0)]);
+
+  const lowerShaft = buildSweptLimb([
+    [0.016, -0.002, 0.001, 0.001, 0.0],
+    [0.010, -0.002, 0.022, 0.029, 0.16],       // hock joint overlap
+    [-0.020, 0.004, 0.017, 0.024, 0.22],       // proximal metatarsus
+    [-0.066, 0.013, 0.016, 0.022, 0.24],       // slender hind cannon
+    [-0.104, 0.020, 0.018, 0.024, 0.18],       // distal cannon flare
+    [-0.124, 0.018, 0.022, 0.028, 0.06],       // fetlock
+    [-0.142, 0.031, 0.017, 0.021, 0.10],       // pastern angled forward ~48°
+    [-0.157, 0.042, 0.019, 0.023, 0.05],       // coronary band
+    [-0.165, 0.045, 0.001, 0.001, 0.0],
+  ], 14);
+  const lowerParts = [
+    setAttrs(lowerShaft, (x, y, z, c) => {
+      const k = THREE.MathUtils.smoothstep(-y, 0.10, 0.16);
+      c.copy(skin).lerp(jointTint, k * 0.45);
+    }, 0, 0),
+    ...buildClovenHoof(-0.153, -lowerLen, 0.042, -0.128, 0.000, hoof, skin),
+  ];
+  const lower = merge(lowerParts);
+  return { upper, lower, jointY, jointZ };
 }
