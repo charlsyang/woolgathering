@@ -42,15 +42,15 @@ export class CloudField {
     this.makeCloud(-142, 56, -268, 1.18, { shape: 'drift', looseness: 0.14, density: 0.9, noiseFreq: 0.30, drift: 0.85 });
     this.makeCloud(164, 44, -238, 0.84, { shape: 'puff', looseness: 0.18, density: 0.86, noiseFreq: 0.33, drift: 0.95 });
 
-    // 3) Ethereal, loose misty/smoky veils connecting the denser cumulus clouds
-    this.makeCloud(-14, 42, -212, 1.05, { shape: 'veil', looseness: 0.88, density: 0.34, noiseFreq: 0.28, flatBase: 0, stretchX: 0.38, drift: 1.05, pickable: false });
-    this.makeCloud(62, 46, -236, 1.25, { shape: 'veil', looseness: 0.92, density: 0.28, noiseFreq: 0.25, flatBase: 0, stretchX: 0.34, drift: 0.92, pickable: false });
-    this.makeCloud(-92, 49, -245, 1.15, { shape: 'veil', looseness: 0.86, density: 0.32, noiseFreq: 0.26, flatBase: 0, stretchX: 0.36, drift: 0.95, pickable: false });
+    // 3) Ethereal, barely-there misty wisps softly linking the denser clouds
+    this.makeCloud(-12, 46, -216, 1.08, { shape: 'veil', looseness: 0.94, density: 0.10, noiseFreq: 0.24, flatBase: 0, stretchX: 0.32, drift: 1.05, pickable: false });
+    this.makeCloud(68, 52, -242, 1.22, { shape: 'veil', looseness: 0.96, density: 0.085, noiseFreq: 0.22, flatBase: 0, stretchX: 0.30, drift: 0.92, pickable: false });
+    this.makeCloud(-98, 54, -250, 1.15, { shape: 'veil', looseness: 0.92, density: 0.095, noiseFreq: 0.24, flatBase: 0, stretchX: 0.34, drift: 0.95, pickable: false });
 
     // 4) Far / high distant cloud banks (broader texture, softer aerial perspective)
-    this.makeCloud(-24, 118, -510, 2.05, { shape: 'bank', looseness: 0.24, density: 0.78, noiseFreq: 0.21, drift: 0.55 });
-    this.makeCloud(160, 102, -560, 2.25, { shape: 'drift', looseness: 0.34, density: 0.68, noiseFreq: 0.19, drift: 0.5 });
-    this.makeCloud(-210, 108, -540, 2.1, { shape: 'veil', looseness: 0.78, density: 0.38, noiseFreq: 0.18, flatBase: 0, stretchX: 0.42, drift: 0.48, pickable: false });
+    this.makeCloud(-24, 122, -510, 2.0, { shape: 'bank', looseness: 0.28, density: 0.72, noiseFreq: 0.21, drift: 0.55 });
+    this.makeCloud(160, 108, -560, 2.2, { shape: 'drift', looseness: 0.38, density: 0.62, noiseFreq: 0.19, drift: 0.5 });
+    this.makeCloud(-195, 118, -540, 2.1, { shape: 'veil', looseness: 0.95, density: 0.09, noiseFreq: 0.17, flatBase: 0, stretchX: 0.34, drift: 0.48, pickable: false });
   }
 
   makeCloud(x, y, z, scale, opts = {}) {
@@ -445,13 +445,11 @@ export class CloudField {
         pc.p.y += (gy + bottom - pc.p.y) * Math.min(1, dt * 12);
         if (!pc.hatched && pc.shape >= 0.995 && pc.f >= 0.995 && Math.abs(pc.squash) < 0.06) {
           pc.hatched = true;
-          pc.hatchT = 0;
           this.onHatch?.(pc);
-        }
-        if (pc.hatched) {
-          pc.hatchT += dt;
-          pc.alpha = 1 - smooth(0.0, 0.14, pc.hatchT);
-          if (pc.alpha <= 0.001) { this.pieces.splice(i, 1); continue; }
+          // Hand off cleanly in one frame: the solid sheep body takes the exact
+          // position and launches into its hop, so no cloud lingers underneath.
+          this.pieces.splice(i, 1);
+          continue;
         }
       }
       this.layoutPiece(pc, time);

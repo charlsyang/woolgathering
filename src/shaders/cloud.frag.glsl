@@ -20,6 +20,7 @@ uniform vec4 uNeckB;
 uniform vec4 uNeckInfo;      // object index, mid radius, active
 uniform int uSteps;
 uniform int uLightSteps;
+uniform float uVeilOpacity;
 uniform float uFrame;
 uniform vec3 uCamPos;
 
@@ -103,8 +104,9 @@ float density(int o, vec3 p, bool detail) {
     cloud -= (1.0 - det) * mix(0.32, 0.45, loose) * (1.0 - smoothstep(0.0, mix(0.46, 0.72, loose), cloud));
   }
   if (loose > 0.35) {
-    // Feather ethereal mist/smoke gently so it never looks like a bounded blob
-    cloud = smoothstep(0.0, 0.85, cloud) * cloud;
+    // Carve gossamer, semi-transparent wisps instead of heavy bounded fog blobs
+    float wisp = smoothstep(0.16, 0.92, cloud);
+    cloud = mix(cloud, pow(wisp, 1.75) * 0.65, smoothstep(0.35, 0.9, loose));
   }
   if (uObjD[o].y > 0.5) {
     float hRel = (p.y - uObjD[o].x) / size;
@@ -120,7 +122,8 @@ float density(int o, vec3 p, bool detail) {
     float wool = base * 1.6 + (curls - 0.55) * 0.2;
     cloud = mix(cloud, wool, smoothstep(0.0, 0.85, firm));
   }
-  float scale = mix(1.0, 26.0, firm * firm * firm) * mix(E.y, 1.0, firm);
+  float veilGain = mix(1.0, uVeilOpacity, smoothstep(0.55, 0.85, loose));
+  float scale = mix(1.0, 26.0, firm * firm * firm) * mix(E.y * veilGain, 1.0, firm);
   return clamp(cloud, 0.0, 1.0) * scale;
 }
 
@@ -213,7 +216,7 @@ void main() {
     int objSteps = loose > 0.6 ? max(20, uSteps * 2 / 3) : uSteps;
     float ds = chord / float(objSteps);
     float t = tn[k] + ds * jitter;
-    float ext = mix(mix(5.5, 2.2, loose), 9.0, firm) / size;
+    float ext = mix(mix(5.5, 0.52, loose * loose), 9.0, firm) / size;
     vec3 albedo = mix(vec3(1.0), vec3(0.8, 0.74, 0.64), firm);
     float lightStep0 = size * mix(0.2, 0.03, firm);
     float baseY = uObjD[o].x;
@@ -244,8 +247,8 @@ void main() {
         float powder = 1.0 - exp(-dens * ext * size * 0.6);
         sun *= mix(1.0, mix(0.55, 1.0, powder), 0.7 * (1.0 - loose * 0.7)) * mix(1.0, 0.6, firm);
         float hRel = isFlat > 0.5 ? clamp((p.y - baseY) / (size * 3.0), 0.0, 1.0) : clamp((p.y - uObjA[o].y) / (size * 2.0) + 0.5, 0.0, 1.0);
-        vec3 amb = mix(uGroundBounce * 1.15 + vec3(0.14, 0.09, 0.19), uSkyAmbient * 1.2, hRel);
-        vec3 S = albedo * (uSunColor * sun * mix(1.3, 1.05, loose) + amb);
+        vec3 amb = mix(uGroundBounce * 1.15 + vec3(0.14, 0.09, 0.19), uSkyAmbient * 1.25, hRel);
+        vec3 S = albedo * (uSunColor * sun * mix(1.3, 0.62, loose) + amb);
         float sig = dens * ext;
         float Ts = exp(-sig * ds);
         float Tprev = T;

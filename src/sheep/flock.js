@@ -81,12 +81,27 @@ export class Flock {
   }
 
   makeFlock(x, z, n, far = false) {
-    const f = { x, z, hx: x, hz: z, gx: x, gz: z, timer: rr(10, 28), r: far ? 10 + n : 4.0 + n * 0.55, far };
+    const f = { x, z, hx: x, hz: z, gx: x, gz: z, timer: rr(10, 28), r: far ? 11 + n : 4.6 + n * 0.6, far };
     this.flocks.push(f);
     for (let i = 0; i < n; i++) {
-      const a = rnd() * 6.283, d = Math.sqrt(rnd()) * f.r;
-      this.spawn(x + Math.cos(a) * d, z + Math.sin(a) * d, { flock: f });
+      let sx = x, sz = z;
+      for (let tries = 0; tries < 28; tries++) {
+        const a = rnd() * 6.283, d = Math.sqrt(rnd()) * f.r;
+        const cx = x + Math.cos(a) * d, cz = z + Math.sin(a) * d;
+        if (!far && !onStage(cx, cz)) continue;
+        if (this.isSpotClear(cx, cz, 2.0, null)) { sx = cx; sz = cz; break; }
+      }
+      this.spawn(sx, sz, { flock: f });
     }
+  }
+
+  isSpotClear(x, z, minClear, ignore) {
+    for (const o of this.sheep) {
+      if (o === ignore || o.leaving) continue;
+      const dx = o.x - x, dz = o.z - z;
+      if (dx * dx + dz * dz < minClear * minClear) return false;
+    }
+    return true;
   }
 
   spawn(x, z, opts = {}) {
@@ -169,6 +184,7 @@ export class Flock {
       hopY: 0, hopV: hatch ? 3.1 : 0, landedHatch: !hatch,
       squash: 0, squashV: hatch ? 1.4 : 0,
       leaving: false,
+      blockedTime: 0,
       wanderSeed: rnd() * 6.283,
     };
     mat.uniforms.uFade.value = s.fade;
@@ -182,6 +198,18 @@ export class Flock {
 
   hatchFrom(piece) {
     const s = this.spawn(piece.p.x, piece.p.z, { hatch: true, heading: piece.heading, scale: piece.scale });
+    // If any existing sheep is standing very close to the newly hatched lamb,
+    // let it naturally notice and step politely away on its own hooves.
+    for (const o of this.sheep) {
+      if (o === s || o.leaving || o.state === 'hatch') continue;
+      const dx = o.x - s.x, dz = o.z - s.z, d = Math.hypot(dx, dz);
+      if (d < 2.2 && d > 1e-3) {
+        o.tx = o.x + (dx / d) * 2.6;
+        o.tz = o.z + (dz / d) * 2.6;
+        o.state = 'walk';
+        o.timer = 4.5;
+      }
+    }
     this.place(s, 0, 0);
     return s;
   }
@@ -203,83 +231,61 @@ export class Flock {
 
     for (const s of this.sheep) this.think(s, dt, time);
 
-    // Soft personal space: gently steer/nudge sheep apart without stiff sliding.
-    const sh = this.sheep;
-    for (let i = 0; i < sh.length; i++) {
-      for (let j = i + 1; j < sh.length; j++) {
-        const a = sh[i], b = sh[j];
-        const ex = b.x - a.x, ez = b.z - a.z, d2 = ex * ex + ez * ez;
-        const min = 1.45 * (a.sc + b.sc) * 0.5;
-        if (d2 < min * min && d2 > 1e-4) {
-          const dl = Math.sqrt(d2);
-          const overlap = (min - dl) / min;
-          const push = (min - dl) * 0.45 * Math.min(1, dt * 3.5) / dl;
-          if (a.state !== 'hatch') { a.x -= ex * push; a.z -= ez * push; }
-          if (b.state !== 'hatch') { b.x += ex * push; b.z += ez * push; }
-          // Gently steer walking sheep around a stationary neighbor
-          if (a.state === 'walk' && overlap > 0.15) {
-            const away = Math.atan2(-ex, -ez);
-            a.turnVel += wrapPi(away - a.heading) * 1.4 * dt;
-          }
-          if (b.state === 'walk' && overlap > 0.15) {
-            const away = Math.atan2(ex, ez);
-            b.turnVel += wrapPi(away - b.heading) * 1.4 * dt;
-          }
-        }
-      }
-    }
-
     for (let i = this.sheep.length - 1; i >= 0; i--) this.place(this.sheep[i], dt, time);
   }
 
   pickNextBehavior(s) {
     const f = s.flock;
     const distFlock = Math.hypot(f.x - s.x, f.z - s.z);
+    s.blockedTime = 0;
     if (distFlock > f.r * 1.35) {
-      // Trot/walk smoothly back toward the flock
-      const a = Math.random() * 6.283, rad = Math.sqrt(Math.random()) * f.r * 0.85;
-      s.tx = f.x + Math.cos(a) * rad; s.tz = f.z + Math.sin(a) * rad;
-      s.state = 'walk';
-      s.timer = 14 + Math.random() * 14;
-      return;
+      for (let t = 0; t < 10; t++) {
+        const a = Math.random() * 6.283, rad = Math.sqrt(Math.random()) * f.r * 0.85;
+        const nx = f.x + Math.cos(a) * rad, nz = f.z + Math.sin(a) * rad;
+        if (this.isSpotClear(nx, nz, 2.2, s)) {
+          s.tx = nx; s.tz = nz; s.state = 'walk'; s.timer = 14 + Math.random() * 14;
+          return;
+        }
+      }
     }
     const r = Math.random();
-    if (r < 0.42) {
-      // Quiet grazing in place
+    if (r < 0.44) {
       s.state = 'graze';
       s.timer = 3.5 + Math.random() * 7.5;
-    } else if (r < 0.72) {
-      // Natural graze-shuffle: take 2-4 slow steps forward while keeping head low nibbling!
-      const drift = s.heading + (Math.random() - 0.5) * 1.3;
-      const stepDist = 1.1 + Math.random() * 2.2;
-      const nx = s.x + Math.sin(drift) * stepDist;
-      const nz = s.z + Math.cos(drift) * stepDist;
-      if (f.far || onStage(nx, nz)) {
-        s.tx = nx; s.tz = nz;
-        s.state = 'grazeWalk';
-        s.timer = 3.2 + Math.random() * 4.5;
-      } else {
-        s.state = 'graze';
-        s.timer = 3 + Math.random() * 5;
+    } else if (r < 0.74) {
+      // Natural graze-shuffle: find a clear spot 1.2-2.8m ahead with room around other sheep
+      for (let t = 0; t < 8; t++) {
+        const drift = s.heading + (Math.random() - 0.5) * 1.5;
+        const stepDist = 1.2 + Math.random() * 1.8;
+        const nx = s.x + Math.sin(drift) * stepDist;
+        const nz = s.z + Math.cos(drift) * stepDist;
+        if ((f.far || onStage(nx, nz)) && this.isSpotClear(nx, nz, 2.1, s)) {
+          s.tx = nx; s.tz = nz;
+          s.state = 'grazeWalk';
+          s.timer = 3.2 + Math.random() * 4.5;
+          return;
+        }
       }
-    } else if (r < 0.86) {
-      // Alert idle: head up, glancing around naturally
+      s.state = 'graze';
+      s.timer = 3 + Math.random() * 5;
+    } else if (r < 0.87) {
       s.state = 'idle';
       s.timer = 2.2 + Math.random() * 4.5;
       s.lookTarget = (Math.random() - 0.5) * 1.1;
       s.lookTimer = 0.8 + Math.random() * 1.6;
     } else {
-      // Unhurried stroll to a fresh patch inside the flock
-      const a = Math.random() * 6.283, rad = Math.sqrt(Math.random()) * f.r;
-      const nx = f.x + Math.cos(a) * rad, nz = f.z + Math.sin(a) * rad;
-      if (f.far || onStage(nx, nz)) {
-        s.tx = nx; s.tz = nz;
-        s.state = 'walk';
-        s.timer = 6 + Math.random() * 10;
-      } else {
-        s.state = 'graze';
-        s.timer = 3 + Math.random() * 5;
+      for (let t = 0; t < 10; t++) {
+        const a = Math.random() * 6.283, rad = Math.sqrt(Math.random()) * f.r;
+        const nx = f.x + Math.cos(a) * rad, nz = f.z + Math.sin(a) * rad;
+        if ((f.far || onStage(nx, nz)) && this.isSpotClear(nx, nz, 2.3, s)) {
+          s.tx = nx; s.tz = nz;
+          s.state = 'walk';
+          s.timer = 6 + Math.random() * 10;
+          return;
+        }
       }
+      s.state = 'graze';
+      s.timer = 3 + Math.random() * 5;
     }
   }
 
@@ -299,34 +305,69 @@ export class Flock {
 
     if (s.state === 'walk' || s.state === 'grazeWalk') {
       const dx = s.tx - s.x, dz = s.tz - s.z, dist = Math.hypot(dx, dz);
-      // Organic curved wandering arc instead of straight-line travel
-      const arcBias = Math.sin(time * 0.45 + s.wanderSeed) * 0.22 * smooth(1.2, 4.5, dist);
-      const desired = Math.atan2(dx, dz) + arcBias;
+      const fx = Math.sin(s.heading), fz = Math.cos(s.heading);
+      const rx = fz, rz = -fx; // right vector
+
+      // Predictive spatial awareness: scan flockmates in a forward cone,
+      // steer gracefully around them, and yield/stop rather than shoving.
+      let avoidAngle = 0;
+      let yieldFactor = 1.0;
+      let blockedAhead = false;
+      for (const o of this.sheep) {
+        if (o === s || o.leaving) continue;
+        const ox = o.x - s.x, oz = o.z - s.z;
+        const d2 = ox * ox + oz * oz;
+        if (d2 > 22 || d2 < 1e-5) continue; // > 4.7m away
+        const d = Math.sqrt(d2);
+        const fwd = ox * fx + oz * fz;
+        const side = ox * rx + oz * rz;
+        const minSpace = 1.65 * (s.sc + o.sc) * 0.5;
+        if (fwd > -0.25 && Math.abs(side) < minSpace * 1.15) {
+          const prox = 1 - smooth(minSpace * 0.85, 4.4, d);
+          const inFront = smooth(-0.25, 0.75, fwd);
+          // Steer smoothly toward the clearer side around the neighbor
+          const steerDir = side >= 0 ? -1 : 1;
+          avoidAngle += steerDir * prox * inFront * 1.65;
+          if (fwd > 0.25 && Math.abs(side) < minSpace * 0.78) {
+            yieldFactor = Math.min(yieldFactor, smooth(minSpace * 0.88, minSpace * 1.55, d));
+            if (d < minSpace * 0.96) blockedAhead = true;
+          }
+        }
+      }
+
+      // Organic curved wandering arc + smooth obstacle avoidance deflection
+      const arcBias = Math.sin(time * 0.45 + s.wanderSeed) * 0.18 * smooth(1.2, 4.5, dist);
+      const desired = Math.atan2(dx, dz) + arcBias + clamp(avoidAngle, -1.25, 1.25);
       const da = wrapPi(desired - s.heading);
 
-      // Smooth spring-damped angular velocity so turning eases in & out organically
       const turnK = s.state === 'grazeWalk' ? 3.2 : 4.8;
-      const maxTurn = s.state === 'grazeWalk' ? 0.9 : 1.45;
+      const maxTurn = s.state === 'grazeWalk' ? 0.95 : 1.55;
       const desiredTurnVel = clamp(da * turnK * 0.45, -maxTurn, maxTurn);
-      s.turnVel += (desiredTurnVel - s.turnVel) * Math.min(1, dt * 4.2);
+      s.turnVel += (desiredTurnVel - s.turnVel) * Math.min(1, dt * 4.5);
       s.heading = wrapPi(s.heading + s.turnVel * dt);
 
       // Slope modulation: slightly slower uphill, comfortable pace downhill
-      const fwdSlope = (terrainHeight(s.x + Math.sin(s.heading) * 0.5, s.z + Math.cos(s.heading) * 0.5) - terrainHeight(s.x, s.z)) * 2.0;
-      const slopeFactor = clamp(1 - fwdSlope * 0.55, 0.65, 1.2);
-      const align = Math.max(0.18, Math.pow(Math.max(0, Math.cos(da)), 1.3));
+      const fwdSlope = (terrainHeight(s.x + fx * 0.5, s.z + fz * 0.5) - terrainHeight(s.x, s.z)) * 2.0;
+      const slopeFactor = clamp(1 - fwdSlope * 0.55, 0.62, 1.2);
+      const align = Math.max(0.12, Math.pow(Math.max(0, Math.cos(da)), 1.4));
       const decel = smooth(0.25, 1.4, dist);
-      const baseSpd = s.state === 'grazeWalk' ? 0.34 : (dist > 9 ? 1.18 : 0.62);
-      // Slight rhythmic step-to-step cadence modulation
+      const baseSpd = s.state === 'grazeWalk' ? 0.34 : (dist > 9 ? 1.15 : 0.60);
       const cadence = 0.92 + 0.08 * Math.sin(s.phase * Math.PI * 4);
-      s.targetSpeed = baseSpd * slopeFactor * align * decel * cadence;
-      s.speed += (s.targetSpeed - s.speed) * Math.min(1, dt * 2.8);
+      s.targetSpeed = baseSpd * slopeFactor * align * decel * cadence * yieldFactor;
+      s.speed += (s.targetSpeed - s.speed) * Math.min(1, dt * (yieldFactor < 0.3 ? 6.5 : 3.0));
 
+      if (blockedAhead) {
+        s.blockedTime += dt;
+        if (s.blockedTime > 0.85) this.pickNextBehavior(s);
+      } else {
+        s.blockedTime = Math.max(0, s.blockedTime - dt);
+      }
       if (dist < 0.55 || s.timer < 0) this.pickNextBehavior(s);
     } else {
+      // Stationary sheep stay planted on their hooves (zero sliding)
       s.turnVel *= Math.exp(-dt * 5.0);
       s.heading = wrapPi(s.heading + s.turnVel * dt);
-      s.speed += (0 - s.speed) * Math.min(1, dt * 3.6);
+      s.speed += (0 - s.speed) * Math.min(1, dt * 4.2);
       if (s.state === 'idle') {
         s.lookTimer -= dt;
         if (s.lookTimer < 0) {
@@ -337,8 +378,29 @@ export class Flock {
       if (s.timer < 0) this.pickNextBehavior(s);
     }
 
-    s.x += Math.sin(s.heading) * s.speed * dt;
-    s.z += Math.cos(s.heading) * s.speed * dt;
+    // Physics-bound step: only move forward along heading, and never penetrate
+    // into another sheep's physical body space.
+    if (s.speed > 0.002) {
+      const stepX = Math.sin(s.heading) * s.speed * dt;
+      const stepZ = Math.cos(s.heading) * s.speed * dt;
+      const nx = s.x + stepX, nz = s.z + stepZ;
+      let canStep = true;
+      for (const o of this.sheep) {
+        if (o === s || o.leaving) continue;
+        const minR = 1.48 * (s.sc + o.sc) * 0.5;
+        const curD2 = (o.x - s.x) ** 2 + (o.z - s.z) ** 2;
+        const nextD2 = (o.x - nx) ** 2 + (o.z - nz) ** 2;
+        if (nextD2 < minR * minR && nextD2 < curD2) {
+          canStep = false;
+          s.speed *= 0.35;
+          break;
+        }
+      }
+      if (canStep) {
+        s.x = nx;
+        s.z = nz;
+      }
+    }
   }
 
   place(s, dt, time) {

@@ -14,6 +14,7 @@ import { Flock } from './sheep/flock.js';
 import { Pipeline } from './post/pipeline.js';
 import { CameraRig } from './core/cameraRig.js';
 import { Pointer, groundHit } from './interaction/pointer.js';
+import { createTuner } from './ui/tuner.js';
 
 const canvas = document.getElementById('scene');
 
@@ -55,7 +56,8 @@ const U = {
 const scene = new THREE.Scene();
 scene.add(createSky(U));
 scene.add(createTerrainMesh(U));
-scene.add(createGrass(U, QUALITY.grass));
+const grass = createGrass(U, QUALITY.grass);
+scene.add(grass);
 scene.add(createFlowers(U));
 
 const noiseTex = createCloudNoise(renderer, 128);
@@ -95,6 +97,16 @@ window.addEventListener('resize', resize);
 resize();
 
 const params = { focus: CAMERA.focusDistance, aperture: CAMERA.aperture, maxCoc: CAMERA.maxCoc, exposure: 1.0 };
+const grassU = grass.userData.material.uniforms;
+createTuner([
+  { key: 'grassLength', label: 'Grass Length', min: 0.55, max: 1.85, step: 0.02, get: () => grassU.uBladeScale.value, set: (v) => { grassU.uBladeScale.value = v; } },
+  { key: 'grassWildness', label: 'Grass Wildness', min: 0.2, max: 2.2, step: 0.02, get: () => grassU.uWildness.value, set: (v) => { grassU.uWildness.value = v; } },
+  { key: 'windStrength', label: 'Wind Strength', min: 0.2, max: 2.4, step: 0.05, get: () => grassU.uWindScale.value, set: (v) => { grassU.uWindScale.value = v; } },
+  { key: 'dryStraw', label: 'Dry Straw Mix', min: 0.0, max: 1.8, step: 0.02, get: () => grassU.uDryMix.value, set: (v) => { grassU.uDryMix.value = v; } },
+  { key: 'veilOpacity', label: 'Misty Veils', min: 0.0, max: 2.4, step: 0.02, get: () => cloudRenderer.uniforms.uVeilOpacity.value, set: (v) => { cloudRenderer.uniforms.uVeilOpacity.value = v; } },
+  { key: 'focusDist', label: 'Focus Distance', min: 10, max: 48, step: 0.5, get: () => params.focus, set: (v) => { params.focus = v; } },
+  { key: 'bokeh', label: 'Bokeh Aperture', min: 0.0, max: 7.5, step: 0.1, get: () => params.aperture, set: (v) => { params.aperture = v; } },
+]);
 let time = 0;
 function step(dt) {
   time += dt;

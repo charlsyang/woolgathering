@@ -31,6 +31,7 @@ export class CloudRenderer {
       uNeckInfo: { value: new THREE.Vector4(-1, 0, 0, 0) },
       uSteps: { value: quality.cloudSteps },
       uLightSteps: { value: quality.lightSteps },
+      uVeilOpacity: { value: 1.0 },
       uFrame: { value: 0 },
     };
     this.pass = new FullscreenPass(passMaterial(common + cloudFrag, this.uniforms));
