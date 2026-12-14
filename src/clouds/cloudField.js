@@ -222,14 +222,17 @@ export class CloudField {
   tearOff() {
     const { node: nd, cloud: cl } = this.grab;
     const sv = tA.copy(nd.p).sub(nd.tw).clone();
-    // Inherit parent cloud's noise seed, looseness and frequency so tear-off
-    // feels like an integrated part of the cloud stretching free.
-    const piece = this.makePiece(nd.p, nd.v, nd.r * 0.78, this.grab.t, {
+    const pullDir = sv.lengthSq() > 1e-4 ? sv.clone().normalize() : new V3(0, -1, 0);
+    // Start the torn piece elongated along the pull vector so it stretches off
+    // like elastic cotton/taffy, then snaps back and bounces into a round puff.
+    const piece = this.makePiece(nd.p, nd.v, nd.r * 0.72, this.grab.t, {
       seed: cl.seed,
       looseness: Math.max(0.28, cl.looseness + 0.25),
       noiseFreq: cl.noiseFreq,
       density: cl.density,
-      tailDir: sv.clone().normalize().negate(),
+      tearAxis: pullDir,
+      elast: 1.08,
+      elastV: -2.0,
     });
     this.grab.piece = piece;
     this.finishTear(cl, nd, sv, piece);
@@ -238,6 +241,8 @@ export class CloudField {
   makePiece(pos, vel, size, dist, opts = {}) {
     const heading = (rnd() < 0.5 ? 1 : -1) * Math.PI / 2 + rr(-0.55, 0.55);
     const sc = SHEEP_SCALE * rr(0.9, 1.08);
+    const tearAxis = (opts.tearAxis ?? new V3(0, -1, 0)).clone().normalize();
+    const tailDir = tearAxis.clone().negate();
     const piece = {
       p: pos.clone(), v: vel.clone().multiplyScalar(0.3),
       size, size0: size, heldSize: 1.55 * rr(0.92, 1.08),
@@ -248,21 +253,22 @@ export class CloudField {
       baseLooseness: opts.looseness ?? 0.3,
       noiseFreq: opts.noiseFreq ?? 0.35,
       density: opts.density ?? 1.0,
-      tailT: 1.0,
-      tailDir: opts.tailDir ?? new V3(0, 1, 0),
-      jig: 0, jigV: 3.0, squash: 0, squashV: 0,
+      tearAxis,
+      tailDir,
+      elast: opts.elast ?? 0,
+      elastV: opts.elastV ?? 0,
+      jig: 0, jigV: 1.6, squash: 0, squashV: 0,
       heading, scale: sc, seed: opts.seed ?? rnd() * 10, hatched: false,
       blobs: [],
     };
-    // Blob 0 matches the torn cloud puff core; satellites start tucked softly
-    // inside it with a wispy trailing lobe toward the parent cloud.
-    const td = piece.tailDir;
+    // Blob 0 is the puff core; blob 1 trails back along the tear neck;
+    // blobs 2..4 form organic lobes that stretch and snap back elastically.
     const dirs = [
-      [0, 0, 0, 1.18],
-      [td.x * 0.85, td.y * 0.85, td.z * 0.85, 0.78],
-      [-0.58, 0.16, -0.22, 0.76],
-      [0.52, -0.14, 0.32, 0.74],
-      [0.12, 0.42, -0.46, 0.68],
+      [0, 0, 0, 1.12],
+      [tailDir.x * 0.95, tailDir.y * 0.95, tailDir.z * 0.95, 0.72],
+      [tearAxis.x * 0.55 - 0.35, tearAxis.y * 0.55 + 0.16, tearAxis.z * 0.55 - 0.22, 0.78],
+      [tailDir.x * 0.45 + 0.36, tailDir.y * 0.45 - 0.14, tailDir.z * 0.45 + 0.28, 0.74],
+      [0.14, 0.40, -0.44, 0.70],
     ];
     const ch = Math.cos(heading), sh = Math.sin(heading);
     BODY_BLOBS.forEach(([bx, by, bz, br], i) => {
@@ -371,7 +377,9 @@ export class CloudField {
     for (let i = this.pieces.length - 1; i >= 0; i--) {
       const pc = this.pieces[i];
       pc.t += dt;
-      pc.tailT = Math.max(0, pc.tailT - dt * 1.7);
+      // Underdamped elastic snap-back spring: elongated -> squashed overshoot -> round puff
+      pc.elastV += (-58 * pc.elast - 4.2 * pc.elastV) * dt;
+      pc.elast += pc.elastV * dt;
       pc.jigV += (-150 * pc.jig - 6 * pc.jigV) * dt; pc.jig += pc.jigV * dt;
       pc.squashV += (-120 * pc.squash - 9 * pc.squashV) * dt; pc.squash += pc.squashV * dt;
 
@@ -467,17 +475,35 @@ export class CloudField {
     tC.lerp(UP, 0.4).normalize();
     qTilt.setFromUnitVectors(UP, tC);
     const tiltAmt = smooth(0.5, 1.0, s);
+    // Elastic deformation tensor along pc.tearAxis (volume-preserving stretch/squash)
+    const e = clamp(pc.elast, -0.65, 1.35) * (1 - s);
+    const eLong = 1 + e * 0.92;                         // up to ~2.0x elongated at snap, ~0.58x on recoil squash
+    const eSide = 1 / Math.sqrt(Math.max(0.35, eLong)); // thins radially when stretched, bulges wide on recoil
+    const tx = pc.tearAxis.x, ty = pc.tearAxis.y, tz = pc.tearAxis.z;
+    const tailWhip = Math.max(0, e);
+
     for (let i = 0; i < pc.blobs.length; i++) {
       const b = pc.blobs[i];
       b.wobV.addScaledVector(b.wob, -90 * 0.016).multiplyScalar(1 - 5 * 0.016);
       b.wob.addScaledVector(b.wobV, 0.016);
       tA.copy(b.cloud).multiplyScalar(pc.size);
-      // Retract the wispy snap-tail lobe smoothly after tear-off
-      if (i === 1 && pc.tailT > 0.01) {
-        tA.addScaledVector(pc.tailDir, pc.size * 0.55 * pc.tailT * (1 - s));
+      // Trailing tear-tail whips back smoothly from elongated neck into the puff
+      if (i === 1 && tailWhip > 0.01) {
+        tA.addScaledVector(pc.tailDir, pc.size * 1.15 * tailWhip);
+      } else if (i === 3 && tailWhip > 0.01) {
+        tA.addScaledVector(pc.tailDir, pc.size * 0.45 * tailWhip);
+      }
+      // Apply elastic stretch/squash along the tear axis
+      if (Math.abs(e) > 0.002) {
+        const td = tA.x * tx + tA.y * ty + tA.z * tz;
+        tA.set(
+          (tA.x - tx * td) * eSide + tx * td * eLong,
+          (tA.y - ty * td) * eSide + ty * td * eLong,
+          (tA.z - tz * td) * eSide + tz * td * eLong,
+        );
       }
       const dot = tA.x * ax + tA.y * ay + tA.z * az;
-      const g1 = stretch + pc.jig * 0.12, g2 = 1 - 0.4 * stretch - 0.06 * pc.jig;
+      const g1 = stretch + pc.jig * 0.1, g2 = 1 - 0.38 * stretch - 0.05 * pc.jig;
       tA.set(
         (tA.x - ax * dot) * g2 + ax * dot * (1 + g1),
         (tA.y - ay * dot) * g2 + ay * dot * (1 + g1),
@@ -491,7 +517,9 @@ export class CloudField {
       b.pos.x *= 1 - sq * 0.45;
       b.pos.z *= 1 - sq * 0.45;
       b.pos.add(pc.p);
-      b.r = b.cr * pc.size * (1 - s) + b.wr * s;
+      // Thin the stretched tail & core radius slightly while elongated, rebound plump on squash
+      const rMod = i === 1 ? (1 - 0.30 * tailWhip) : (1 - 0.16 * e);
+      b.r = b.cr * pc.size * rMod * (1 - s) + b.wr * s;
       b.r *= 1 - sq * 0.15;
     }
   }

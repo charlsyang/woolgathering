@@ -22,7 +22,7 @@ void main() {
     float r = length(vQ);
     float a = atan(vQ.y, vQ.x);
     float petals = 13.0 + floor(vSeed.x * 6.0);
-    float petal = 0.72 + 0.28 * pow(abs(cos(a * petals * 0.5 + vSeed.x * 6.28)), 0.6);
+    float petal = 0.72 + 0.28 * pow(max(abs(cos(a * petals * 0.5 + vSeed.x * 6.28)), 1e-4), 0.6);
     if (r > petal) discard;
     vec3 white = mix(vec3(0.82, 0.8, 0.76), vec3(0.85, 0.62, 0.7), vSeed.y * smoothstep(0.4, 0.9, r));
     vec3 centre = vec3(0.85, 0.52, 0.04);

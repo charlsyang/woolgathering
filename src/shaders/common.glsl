@@ -70,13 +70,13 @@ float gustAt(vec2 p, float t) {
 vec3 skyColor(vec3 d) {
   float y = d.y;
   float mu = dot(d, uSunDir);
-  float sunSide = smoothstep(-0.4, 1.0, dot(normalize(d.xz + 1e-4), normalize(uSunDir.xz)));
+  float sunSide = smoothstep(-0.4, 1.0, dot(normalize(d.xz + vec2(1e-4, 0.0)), normalize(uSunDir.xz)));
   vec3 zenith = vec3(0.17, 0.36, 0.82);
   vec3 mid = vec3(0.42, 0.62, 0.98);
   vec3 horizonSun = vec3(1.25, 0.86, 0.62);
   vec3 horizonAway = vec3(0.86, 0.80, 0.98);
   vec3 hz = mix(horizonAway, horizonSun, sunSide);
-  float yy = max(y, 0.0);
+  float yy = max(y, 1e-4);
   vec3 c = mix(hz, mid, smoothstep(0.0, 0.28, pow(yy, 0.8)));
   c = mix(c, zenith, smoothstep(0.18, 0.9, yy));
   float m = max(mu, 0.0);

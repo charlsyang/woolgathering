@@ -186,7 +186,7 @@ export function createGrass(uniforms, total) {
       uWindScale: { value: 1.0 },
       uBladeScale: { value: 1.0 },
       uWildness: { value: 1.0 },
-      uDryMix: { value: 1.0 },
+      uDryMix: { value: 0.28 },
     },
     vertexShader: common + grassVert,
     fragmentShader: common + grassFrag,

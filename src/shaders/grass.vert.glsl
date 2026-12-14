@@ -15,7 +15,7 @@ out vec2 vLight;
 
 void main() {
   float side = aBlade.x;
-  float t = aBlade.y;
+  float t = clamp(aBlade.y, 0.0, 1.0);
   vec3 root = iRoot;
   float H = iShape.x * uBladeScale;
   float W = iShape.y;
@@ -25,23 +25,25 @@ void main() {
   float seed = iMotion.y;
   float clumpPhase = iMotion.w;
 
-  // Layered gust fronts + clump lag & breathing (after Marvin's OrnamentalGrass)
+  // Layered gust fronts + clump lag & breathing
   float clumpLag = sin(clumpPhase * 1.37) * 0.55;
   float g = gustAt(root.xz + uWindDir * clumpLag, uTime);
-  float peak = pow(g, 2.1);
+  float peak = pow(max(g, 1e-4), 2.1);
   float breath = sin(uTime * (0.86 + sin(clumpPhase) * 0.14) + clumpPhase) * 0.5 + 0.5;
   float wind = clamp((0.10 + g * 0.64 + breath * 0.10) * uWindScale, 0.03, 2.2);
 
-  float arch = pow(t, 1.38);
+  float ts = max(t, 1e-4);
+  float arch = pow(ts, 1.38);
   float curve = t * t;
-  float tipw = pow(t, 2.15);
-  float taper = pow(max(1.0 - t, 0.0), 0.68);
+  float tipw = pow(ts, 2.15);
+  float taper = pow(max(1.0 - t, 1e-4), 0.68);
   vec2 crossW = vec2(-uWindDir.y, uWindDir.x);
 
-  // Per-blade chaotic twist & curl so neighboring blades break apart organically
+  // Per-blade organic sideways curl so neighboring blades break apart naturally
   float curlAngle = (sin(seed * 27.3) * 0.34 * arch + sin(seed * 13.7) * 0.12 * tipw) * uWildness;
   float cc = cos(curlAngle), cs = sin(curlAngle);
-  vec2 bendBase = normalize(radial * (1.28 * lean + 0.08 - wind * 0.22) + uWindDir * (0.06 + wind * 0.72) + 1e-4);
+  vec2 rawBend = radial * (1.28 * lean + 0.08 - wind * 0.22) + uWindDir * (0.06 + wind * 0.72);
+  vec2 bendBase = length(rawBend) > 1e-4 ? normalize(rawBend) : uWindDir;
   vec2 bendDir = vec2(bendBase.x * cc - bendBase.y * cs, bendBase.x * cs + bendBase.y * cc);
 
   float flutter = sin(seed * 41.0 + uTime * (4.8 + seed * 2.4) + t * 3.1)
@@ -53,16 +55,19 @@ void main() {
   vec3 p = root;
   p.xz += bendDir * reach;
   p.xz += crossW * flutter * H * (0.014 + g * 0.042) * uWindScale * tipw;
-  float lift = max(0.05, 1.0 - lean * 0.56 * arch - wind * 0.20 * tipw - peak * 0.38 * tipw);
+  float lift = max(0.08, 1.0 - lean * 0.56 * arch - wind * 0.20 * tipw - peak * 0.38 * tipw);
   p.y += H * t * lift;
   p.xz += bladeSide * side * W * taper;
 
-  // Tangent from the analytic derivative of the bend.
-  float dReach = H * (0.04 + reachLean * 1.38 * pow(max(t, 1e-3), 0.38) + reachWind * 2.0 * t);
-  vec3 tangent = normalize(vec3(bendDir.x * dReach, H * lift, bendDir.y * dReach));
+  // Tangent from the analytic derivative of the bend (with safe cross-product fallback).
+  float dReach = H * (0.04 + reachLean * 1.38 * pow(ts, 0.38) + reachWind * 2.0 * t);
+  vec3 rawTan = vec3(bendDir.x * dReach, max(H * lift, 1e-3), bendDir.y * dReach);
+  vec3 tangent = normalize(rawTan);
   vec3 sideV = vec3(bladeSide.x, 0.0, bladeSide.y);
-  vec3 n = normalize(cross(sideV, tangent));
-  vN = normalize(n + sideV * side * 0.38);
+  vec3 rawN = cross(sideV, tangent);
+  vec3 n = dot(rawN, rawN) > 1e-6 ? normalize(rawN) : vec3(0.0, 1.0, 0.0);
+  vec3 bentN = n + sideV * side * 0.38;
+  vN = dot(bentN, bentN) > 1e-6 ? normalize(bentN) : vec3(0.0, 1.0, 0.0);
 
   vW = p;
   vT = t;

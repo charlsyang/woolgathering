@@ -29,7 +29,7 @@ export const CAMERA = {
   pitch: deg(0.6),
   focusDistance: 24,
   // Thin-lens style blur: CoC (px at 1080p) = aperture * |1 - focus / depth|
-  aperture: 3.6,
+  aperture: 2.0,
   maxCoc: 15,
   parallax: new THREE.Vector2(0.55, 0.22),
 };

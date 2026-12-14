@@ -46,8 +46,11 @@ void main() {
     accZ += cd.r * c.a * w;
   }
   vec3 col = scene * (1.0 - acc.a) + acc.rgb;
+  // Guard against any NaN/Inf from GPU edge cases propagating into bokeh/bloom.
+  if (any(isnan(col)) || any(isinf(col))) col = vec3(0.0);
+  col = clamp(col, vec3(0.0), vec3(48.0));
   float cz = acc.a > 1e-4 ? accZ / acc.a : sz;
-  float z = mix(sz, cz, clamp(acc.a * 1.4, 0.0, 1.0));
+  float z = max(mix(sz, cz, clamp(acc.a * 1.4, 0.0, 1.0)), uNear);
   float coc = clamp(uAperture * (1.0 - uFocus / z), -uMaxCoc, uMaxCoc);
   outColor = vec4(col, coc);
 }`;
@@ -78,8 +81,9 @@ void main() {
     if (s.a > c0.a) sampleSize = clamp(sampleSize, 0.0, centerSize * 2.0);
     float m = smoothstep(radius - 0.5, radius + 0.5, sampleSize);
     // a gentle highlight boost so bright petals bloom into discs
-    float lum = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));
-    vec3 sc = s.rgb * (1.0 + 0.35 * smoothstep(1.2, 4.0, lum));
+    vec3 srgb = clamp(s.rgb, vec3(0.0), vec3(48.0));
+    float lum = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 sc = srgb * (1.0 + 0.35 * smoothstep(1.2, 4.0, lum));
     color += mix(color / tot, sc, m);
     tot += 1.0;
     if (s.a < c0.a - 0.75) fg += m;
@@ -102,7 +106,8 @@ void main() {
   c += texture(uSrc, vUv + uTexel * vec2(1.0, -1.0)).rgb;
   c += texture(uSrc, vUv + uTexel * vec2(-1.0, 1.0)).rgb;
   c += texture(uSrc, vUv + uTexel * vec2(1.0, 1.0)).rgb;
-  c *= 0.25;
+  c = max(c * 0.25, vec3(0.0));
+  if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);
   if (uThreshold > 0.0) {
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c *= smoothstep(uThreshold, uThreshold * 2.5, l);
@@ -147,7 +152,8 @@ vec3 aces(vec3 c) {
   return clamp(outM * RRTAndODTFit(inM * c), 0.0, 1.0);
 }
 vec3 toSRGB(vec3 c) {
-  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+  vec3 sc = max(c, vec3(0.0));
+  return mix(sc * 12.92, 1.055 * pow(max(sc, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, sc));
 }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 

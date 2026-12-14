@@ -41,9 +41,9 @@ void main() {
   green = mix(green, vec3(0.19, 0.17, 0.065), dry * 0.55);
   green *= mix(0.76, 1.18, fine) * mix(0.72, 1.22, clumps) * mix(0.88, 1.12, streak);
 
-  // Under the grass blades the ground reads as deep, shadowed sward.
+  // Under the grass blades the ground reads as soft, lush shadowed sward (no dark spots).
   float under = 1.0 - smoothstep(35.0, 80.0, d);
-  vec3 alb = mix(green, green * 0.62 + vec3(0.0, 0.012, 0.0), under);
+  vec3 alb = mix(green, green * 0.76 + vec3(0.008, 0.026, 0.006), under);
 
   // Subtle sunlit rocky outcrops on steep hill shoulders (inspired by IMG_2078).
   float rockNoise = fbm2(vW.xz * 0.045 + vec2(3.0, 11.0));
@@ -55,7 +55,7 @@ void main() {
   float ndl = dot(N, uSunDir);
   float wrap = clamp((ndl + 0.26) / 1.26, 0.0, 1.0);
   float facing = clamp(dot(N, V), 0.0, 1.0);
-  float velvet = pow(1.0 - facing, 2.2) * (1.0 - steep);
+  float velvet = pow(max(1.0 - facing, 1e-4), 2.2) * (1.0 - steep);
   float toward = pow(clamp(dot(-V, uSunDir), 0.0, 1.0), 2.0);
 
   // Wind sheen: gusts flatten the blades and flash their pale sides.
@@ -64,8 +64,11 @@ void main() {
   alb *= 1.0 + g * 0.42 * sheenFade;
   alb = mix(alb, vec3(0.28, 0.34, 0.11), g * 0.16 * sheenFade);
 
-  vec3 sun = uSunColor * sunVis * (wrap * 0.92 + velvet * wrap * 0.42 + toward * 0.3 * wrap);
-  vec3 amb = mix(uGroundBounce, uSkyAmbient, N.y * 0.5 + 0.5) * (0.32 + 0.68 * ao);
+  // Soften local micro-shadowing in the close focus meadow so hummocks read
+  // as gentle luminous shade instead of dark black patches.
+  float meadowVis = mix(0.52 + 0.48 * sunVis, sunVis, smoothstep(52.0, 85.0, d));
+  vec3 sun = uSunColor * meadowVis * (wrap * 0.92 + velvet * wrap * 0.42 + toward * 0.3 * wrap);
+  vec3 amb = mix(uGroundBounce, uSkyAmbient, N.y * 0.5 + 0.5) * (0.45 + 0.55 * ao);
   vec3 col = alb * (sun + amb);
   col = applyHaze(col, vW, cameraPosition);
   outColor = vec4(col, 1.0);

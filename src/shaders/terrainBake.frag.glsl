@@ -12,6 +12,8 @@ void main() {
   float h0 = H(xz) + 0.25;
 
   // Soft shadow: march toward the sun, penumbra widens with distance.
+  // Local micro-hummocks in the close meadow cast gentler luminous shade
+  // rather than harsh black spots, while major hills cast full valley shadows.
   vec2 sd = normalize(uSun.xz);
   float slope = uSun.y / length(uSun.xz);
   float vis = 1.0;
@@ -19,8 +21,10 @@ void main() {
   for (int i = 0; i < 110; i++) {
     vec2 p = xz + sd * t;
     float ray = h0 + slope * t;
-    float pen = 0.3 + 0.03 * t;
-    vis = min(vis, smoothstep(-pen, pen, ray - H(p)));
+    float pen = 0.45 + 0.032 * t;
+    float s = smoothstep(-pen, pen, ray - H(p));
+    float localFloor = mix(0.55, 0.0, smoothstep(8.0, 28.0, t));
+    vis = min(vis, max(s, localFloor));
     t += 0.8 + t * 0.045;
     if (t > 1200.0 || vis < 0.01) break;
   }

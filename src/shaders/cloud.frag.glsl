@@ -35,9 +35,9 @@ float smin(float a, float b, float k) {
 
 float sdRoundCone(vec3 p, vec3 a, vec3 b, float r1, float r2) {
   vec3 ba = b - a;
-  float l2 = dot(ba, ba);
+  float l2 = max(dot(ba, ba), 1e-5);
   float rr = r1 - r2;
-  float a2 = l2 - rr * rr;
+  float a2 = max(l2 - rr * rr, 1e-5);
   float il2 = 1.0 / l2;
   vec3 pa = p - a;
   float y = dot(pa, ba);
@@ -47,9 +47,9 @@ float sdRoundCone(vec3 p, vec3 a, vec3 b, float r1, float r2) {
   float y2 = y * y * l2;
   float z2 = z * z * l2;
   float k = sign(rr) * rr * rr * x2;
-  if (sign(z) * a2 * z2 > k) return sqrt(x2 + z2) * il2 - r2;
-  if (sign(y) * a2 * y2 < k) return sqrt(x2 + y2) * il2 - r1;
-  return (sqrt(x2 * a2 * il2) + y * rr) * il2 - r1;
+  if (sign(z) * a2 * z2 > k) return sqrt(max(x2 + z2, 0.0)) * il2 - r2;
+  if (sign(y) * a2 * y2 < k) return sqrt(max(x2 + y2, 0.0)) * il2 - r1;
+  return (sqrt(max(x2 * a2 * il2, 0.0)) + y * rr) * il2 - r1;
 }
 
 float objSdf(int o, vec3 p) {
@@ -106,7 +106,7 @@ float density(int o, vec3 p, bool detail) {
   if (loose > 0.35) {
     // Carve gossamer, semi-transparent wisps instead of heavy bounded fog blobs
     float wisp = smoothstep(0.16, 0.92, cloud);
-    cloud = mix(cloud, pow(wisp, 1.75) * 0.65, smoothstep(0.35, 0.9, loose));
+    cloud = mix(cloud, pow(max(wisp, 1e-4), 1.75) * 0.65, smoothstep(0.35, 0.9, loose));
   }
   if (uObjD[o].y > 0.5) {
     float hRel = (p.y - uObjD[o].x) / size;
@@ -129,7 +129,7 @@ float density(int o, vec3 p, bool detail) {
 
 float hg(float mu, float g) {
   float gg = g * g;
-  return (1.0 - gg) / pow(1.0 + gg - 2.0 * g * mu, 1.5);
+  return (1.0 - gg) / pow(max(1.0 + gg - 2.0 * g * mu, 1e-4), 1.5);
 }
 
 float ign(vec2 p) {
