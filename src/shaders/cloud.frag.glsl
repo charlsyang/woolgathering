@@ -14,6 +14,7 @@ uniform vec4 uObjB[MAX_OBJ]; // blob start, blob count, alpha, firmness
 uniform vec4 uObjC[MAX_OBJ]; // size, smooth k, noiseFreq, seed
 uniform vec4 uObjD[MAX_OBJ]; // base altitude, flatBase (0..1), cos heading, sin heading
 uniform vec4 uObjE[MAX_OBJ]; // looseness (0..1), densityMult, stretchX
+uniform vec4 uObjN[MAX_OBJ]; // noise origin xyz, noise unit scale
 uniform vec4 uBlobs[MAX_BLOBS];
 uniform vec4 uNeckA;
 uniform vec4 uNeckB;
@@ -87,7 +88,7 @@ float density(int o, vec3 p, bool detail) {
   float margin = mix(mix(0.78, 1.45, loose), 0.12, firm) * size;
   if (sdf > margin) return 0.0;
 
-  vec3 local = (p - uObjA[o].xyz) / size;
+  vec3 local = (p - uObjN[o].xyz) / max(uObjN[o].w, 0.05);
   vec3 drift = vec3(uTime * mix(0.008, 0.018, loose), 0.0, uTime * 0.003);
   vec3 stretched = vec3(local.x * E.z, local.y * mix(1.0, 1.45, loose), local.z);
   vec3 q = stretched * C.z + C.w * 7.31 + drift;
@@ -109,13 +110,22 @@ float density(int o, vec3 p, bool detail) {
     cloud = mix(cloud, pow(max(wisp, 1e-4), 1.75) * 0.65, smoothstep(0.35, 0.9, loose));
   }
   if (uObjD[o].y > 0.5) {
+    float flatMask = 1.0;
+    // Never slice the pulled lobe or cotton bridge with the parent cloud's flat bottom!
+    if (uNeckInfo.z > 0.5 && int(uNeckInfo.x) == o) {
+      vec3 midN = mix(uNeckA.xyz, uNeckB.xyz, 0.55);
+      float dPull = min(length(p - uNeckB.xyz), length(p - midN));
+      float rPull = max(uNeckA.w, uNeckB.w) * 1.45;
+      flatMask = smoothstep(rPull * 0.7, rPull * 1.9, dPull);
+    }
     float hRel = (p.y - uObjD[o].x) / size;
-    cloud -= smoothstep(0.35, -0.15, hRel) * 0.8 * uObjD[o].y;
+    cloud -= smoothstep(0.35, -0.15, hRel) * 0.8 * uObjD[o].y * flatMask;
     cloud += smoothstep(0.6, 2.5, hRel) * 0.05;
   }
   if (firm > 0.001) {
+    vec3 woolLocal = (p - uObjA[o].xyz) / size;
     vec2 cs = uObjD[o].zw;
-    vec3 sp = vec3(local.x * cs.x - local.z * cs.y, local.y, local.x * cs.y + local.z * cs.x);
+    vec3 sp = vec3(woolLocal.x * cs.x - woolLocal.z * cs.y, woolLocal.y, woolLocal.x * cs.y + woolLocal.z * cs.x);
     vec4 nw = texture(uNoise, sp * 1.1 + C.w);
     vec4 nw2 = texture(uNoise, sp * 2.9 + C.w * 1.3);
     float curls = nw.b * 0.45 + nw2.b * 0.35 + nw2.a * 0.2;

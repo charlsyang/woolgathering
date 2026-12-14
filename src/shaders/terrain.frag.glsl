@@ -41,9 +41,11 @@ void main() {
   green = mix(green, vec3(0.19, 0.17, 0.065), dry * 0.55);
   green *= mix(0.76, 1.18, fine) * mix(0.72, 1.22, clumps) * mix(0.88, 1.12, streak);
 
-  // Under the grass blades the ground reads as soft, lush shadowed sward (no dark spots).
-  float under = 1.0 - smoothstep(35.0, 80.0, d);
-  vec3 alb = mix(green, green * 0.76 + vec3(0.008, 0.026, 0.006), under);
+  // Under the grass blades the ground matches the lush mid-green sward closely
+  // so no dark bare earth ever peeks through between distant blades.
+  float under = 1.0 - smoothstep(42.0, 86.0, d);
+  vec3 lushFloor = vec3(0.055, 0.145, 0.026) * mix(0.85, 1.15, clumps);
+  vec3 alb = mix(green, lushFloor, under);
 
   // Subtle sunlit rocky outcrops on steep hill shoulders (inspired by IMG_2078).
   float rockNoise = fbm2(vW.xz * 0.045 + vec2(3.0, 11.0));

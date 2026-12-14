@@ -32,6 +32,7 @@ export class CloudField {
     this.onHatch = onHatch;
     this.onTear = onTear;
     this.neck = null;
+    this.stub = null; // retracting parent-side bridge stub right after a snap
 
     // 1) Near / foreground-sky cumulus: closer to camera, finer billow texture
     this.makeCloud(-52, 35, -162, 0.86, { shape: 'tower', looseness: 0.0, density: 1.15, noiseFreq: 0.42, drift: 1.15 });
@@ -223,17 +224,36 @@ export class CloudField {
     const { node: nd, cloud: cl } = this.grab;
     const sv = tA.copy(nd.p).sub(nd.tw).clone();
     const pullDir = sv.lengthSq() > 1e-4 ? sv.clone().normalize() : new V3(0, -1, 0);
-    // Start the torn piece elongated along the pull vector so it stretches off
-    // like elastic cotton/taffy, then snaps back and bounces into a round puff.
-    const piece = this.makePiece(nd.p, nd.v, nd.r * 0.72, this.grab.t, {
+    // Exact radius of the pulled lobe on the frame right before snap
+    const snapR = nd.r * 0.82;
+    const parentCenter = new V3().copy(cl.c).add(cl.off);
+    // Spawn the torn piece matching 1:1 with the pulled lobe's size, position,
+    // noise origin, and noise scale — zero pop, zero jump — elongated along the
+    // pull axis so it snaps back elastically into a round puff.
+    const piece = this.makePiece(nd.p, nd.v, snapR, this.grab.t, {
       seed: cl.seed,
-      looseness: Math.max(0.28, cl.looseness + 0.25),
+      looseness: cl.looseness,
       noiseFreq: cl.noiseFreq,
       density: cl.density,
+      noiseOffset: nd.p.clone().sub(parentCenter),
+      noiseUnit0: cl.unit,
       tearAxis: pullDir,
-      elast: 1.08,
-      elastV: -2.0,
+      elast: 0.92,
+      elastV: -1.8,
     });
+    // Leave the upper half of the snapped bridge on the parent cloud to whip
+    // elastically back into the parent's belly.
+    this.stub = {
+      cloud: cl,
+      rest: nd.rest.clone(),
+      a: nd.tw.clone(),
+      b: nd.tw.clone().lerp(nd.p, 0.48),
+      v: sv.clone().multiplyScalar(-1.6),
+      rA: nd.r * 0.68,
+      rB: nd.r * 0.22,
+      life: 0.42,
+      max: 0.42,
+    };
     this.grab.piece = piece;
     this.finishTear(cl, nd, sv, piece);
   }
@@ -245,30 +265,32 @@ export class CloudField {
     const tailDir = tearAxis.clone().negate();
     const piece = {
       p: pos.clone(), v: vel.clone().multiplyScalar(0.3),
-      size, size0: size, heldSize: 1.55 * rr(0.92, 1.08),
+      size, size0: size, heldSize: 1.48 * rr(0.92, 1.08),
       dist, dist0: dist,
       state: 'held', t: 0, fallT: 0, f: 0, shape: 0, alpha: 1,
       fAtRelease: 0, shapeAtRelease: 0, releaseSize: size,
-      looseness: opts.looseness ?? 0.3,
-      baseLooseness: opts.looseness ?? 0.3,
+      looseness: opts.looseness ?? 0.2,
+      baseLooseness: opts.looseness ?? 0.2,
       noiseFreq: opts.noiseFreq ?? 0.35,
       density: opts.density ?? 1.0,
+      noiseOffset: opts.noiseOffset ?? new V3(),
+      noiseUnit0: opts.noiseUnit0 ?? size,
       tearAxis,
       tailDir,
       elast: opts.elast ?? 0,
       elastV: opts.elastV ?? 0,
-      jig: 0, jigV: 1.6, squash: 0, squashV: 0,
+      jig: 0, jigV: 1.4, squash: 0, squashV: 0,
       heading, scale: sc, seed: opts.seed ?? rnd() * 10, hatched: false,
       blobs: [],
     };
-    // Blob 0 is the puff core; blob 1 trails back along the tear neck;
-    // blobs 2..4 form organic lobes that stretch and snap back elastically.
+    // Calibrated so the 5 smooth-unioned spheres at elast=0 have an exact
+    // visual radius of ~1.00 * size (matching the single pulled lobe 1:1!).
     const dirs = [
-      [0, 0, 0, 1.12],
-      [tailDir.x * 0.95, tailDir.y * 0.95, tailDir.z * 0.95, 0.72],
-      [tearAxis.x * 0.55 - 0.35, tearAxis.y * 0.55 + 0.16, tearAxis.z * 0.55 - 0.22, 0.78],
-      [tailDir.x * 0.45 + 0.36, tailDir.y * 0.45 - 0.14, tailDir.z * 0.45 + 0.28, 0.74],
-      [0.14, 0.40, -0.44, 0.70],
+      [0, 0, 0, 0.78],
+      [tailDir.x * 0.38, tailDir.y * 0.38, tailDir.z * 0.38, 0.44],
+      [tearAxis.x * 0.24 - 0.22, tearAxis.y * 0.24 + 0.10, tearAxis.z * 0.24 - 0.14, 0.48],
+      [tailDir.x * 0.20 + 0.24, tailDir.y * 0.20 - 0.10, tailDir.z * 0.20 + 0.16, 0.46],
+      [0.08, 0.24, -0.26, 0.44],
     ];
     const ch = Math.cos(heading), sh = Math.sin(heading);
     BODY_BLOBS.forEach(([bx, by, bz, br], i) => {
@@ -313,9 +335,25 @@ export class CloudField {
       this.hasFinger = true;
     }
     this.updateClouds(dt, time);
+    if (this.stub) {
+      this.stub.life -= dt;
+      const sb = this.stub;
+      if (sb.life <= 0) {
+        this.stub = null;
+      } else {
+        // Keep stub root riding with the drifting/recoiling parent cloud
+        sb.a.copy(sb.cloud.c).add(sb.cloud.off).add(sb.rest);
+        sb.v.x += ((sb.a.x - sb.b.x) * 85 - sb.v.x * 8) * dt;
+        sb.v.y += ((sb.a.y - sb.b.y) * 85 - sb.v.y * 8) * dt;
+        sb.v.z += ((sb.a.z - sb.b.z) * 85 - sb.v.z * 8) * dt;
+        sb.b.addScaledVector(sb.v, dt);
+      }
+    }
     if (this.grab && !this.grab.piece && this.hasFinger) {
       const nd = this.grab.node;
-      if (this.finger.distanceTo(nd.tw) > nd.tear) this.tearOff();
+      // Tear based on the actual stretched lobe distance so fast flicks still
+      // visibly stretch the cotton bridge out before snapping free.
+      if (nd.p.distanceTo(nd.tw) > nd.tear * 0.90) this.tearOff();
     }
     this.updatePieces(dt, time, ray, groundHit);
   }
@@ -410,12 +448,15 @@ export class CloudField {
         pc.shape += (targetShape - pc.shape) * (1 - Math.exp(-dt * 5.0));
         pc.looseness = pc.baseLooseness * (1 - nearGround * 0.85);
 
-        // Real 3D perspective size: ease ONCE from the sky-cloud node radius to
-        // a consistent physical held-puff world radius (NOT scaled by dist!),
-        // then condense gently as it approaches the ground.
-        const skyEase = 1 - Math.exp(-pc.t * 3.8);
-        const condensed = pc.heldSize * (1 - nearGround * 0.38);
-        pc.size = pc.size0 + (condensed - pc.size0) * skyEase;
+        // Seamless swoop from sky-depth into meadow airspace:
+        // Keep angular size 100% continuous while leaving the cloud (zero sudden
+        // ballooning on fast pulls!), then hold a physical world size once inside
+        // the meadow (dist <= 56m) so closer = bigger, further = smaller!
+        const dMeadow = 56;
+        const inSky = smooth(dMeadow, Math.max(dMeadow + 10, pc.dist0), pc.dist);
+        const condensed = pc.heldSize * (1 - nearGround * 0.36);
+        const skyContinuous = pc.size0 * (pc.dist / Math.max(pc.dist0, 1));
+        pc.size = condensed + (skyContinuous - condensed) * inSky;
       } else if (pc.state === 'fall') {
         pc.fallT += dt;
         const u = clamp(pc.fallT / 0.95, 0, 1);
@@ -487,11 +528,11 @@ export class CloudField {
       b.wobV.addScaledVector(b.wob, -90 * 0.016).multiplyScalar(1 - 5 * 0.016);
       b.wob.addScaledVector(b.wobV, 0.016);
       tA.copy(b.cloud).multiplyScalar(pc.size);
-      // Trailing tear-tail whips back smoothly from elongated neck into the puff
+      // Trailing tear-tail whips back smoothly from the snapped bridge midpoint
       if (i === 1 && tailWhip > 0.01) {
-        tA.addScaledVector(pc.tailDir, pc.size * 1.15 * tailWhip);
+        tA.addScaledVector(pc.tailDir, pc.size * 0.85 * tailWhip);
       } else if (i === 3 && tailWhip > 0.01) {
-        tA.addScaledVector(pc.tailDir, pc.size * 0.45 * tailWhip);
+        tA.addScaledVector(pc.tailDir, pc.size * 0.32 * tailWhip);
       }
       // Apply elastic stretch/squash along the tear axis
       if (Math.abs(e) > 0.002) {
@@ -527,8 +568,9 @@ export class CloudField {
   // ---------- GPU packing ----------
   pack(u) {
     const objA = u.uObjA.value, objB = u.uObjB.value, objC = u.uObjC.value;
-    const objD = u.uObjD.value, objE = u.uObjE.value, blobs = u.uBlobs.value;
+    const objD = u.uObjD.value, objE = u.uObjE.value, objN = u.uObjN.value, blobs = u.uBlobs.value;
     let o = 0, b = 0;
+    let neckActive = false;
     for (const cl of this.clouds) {
       if (cl.alpha < 0.01 || o >= MAX_OBJ) continue;
       const start = b;
@@ -542,13 +584,24 @@ export class CloudField {
         maxR = Math.max(maxR, Math.hypot(nd.p.x - cx, nd.p.y - cy, nd.p.z - cz) + r);
       }
       const isNeck = this.neck && this.neck.cloud === cl;
+      const isStub = !isNeck && this.stub && this.stub.cloud === cl;
       if (isNeck) {
         const n = this.neck;
         const st = n.st;
-        const rA = n.node.r * 0.72, rB = n.node.r * 0.64, rM = n.node.r * (0.52 - 0.36 * st);
+        const rA = n.node.r * 0.72, rB = n.node.r * 0.68, rM = n.node.r * (0.54 - 0.36 * st);
         u.uNeckA.value.set(n.a.x, n.a.y, n.a.z, rA);
         u.uNeckB.value.set(n.b.x, n.b.y, n.b.z, rB);
         u.uNeckInfo.value.set(o, rM, 1, 0);
+        maxR = Math.max(maxR, Math.hypot(n.b.x - cx, n.b.y - cy, n.b.z - cz) + rB * 1.4);
+        neckActive = true;
+      } else if (isStub) {
+        const sb = this.stub;
+        const f = clamp(sb.life / sb.max, 0, 1);
+        u.uNeckA.value.set(sb.a.x, sb.a.y, sb.a.z, sb.rA * f);
+        u.uNeckB.value.set(sb.b.x, sb.b.y, sb.b.z, sb.rB * f);
+        u.uNeckInfo.value.set(o, sb.rB * 0.8 * f, 1, 0);
+        maxR = Math.max(maxR, Math.hypot(sb.b.x - cx, sb.b.y - cy, sb.b.z - cz) + sb.rB * 1.4);
+        neckActive = true;
       }
       const pad = cl.unit * (0.9 + cl.looseness * 0.9);
       objA[o].set(cx, cy, cz, maxR + pad);
@@ -556,9 +609,10 @@ export class CloudField {
       objC[o].set(cl.unit, cl.unit * (0.95 + cl.looseness * 0.45), cl.noiseFreq, cl.seed);
       objD[o].set(cl.baseY, cl.flatBase, 0, 0);
       objE[o].set(cl.looseness, cl.density, cl.stretchX, 0);
+      objN[o].set(cx, cy, cz, cl.unit);
       o++;
     }
-    if (!this.neck) u.uNeckInfo.value.set(-1, 0, 0, 0);
+    if (!neckActive) u.uNeckInfo.value.set(-1, 0, 0, 0);
     for (const pc of this.pieces) {
       if (o >= MAX_OBJ) break;
       const start = b;
@@ -569,15 +623,20 @@ export class CloudField {
         maxR = Math.max(maxR, bl.pos.distanceTo(pc.p) + bl.r);
       }
       const s = pc.shape;
-      const k = pc.size * (0.95 + pc.looseness * 0.3) * (1 - s) + 0.16 * pc.scale * s;
-      const pad = k * 0.5 + pc.size * (0.65 + pc.looseness * 0.6) * (1 - s) + 0.08;
+      const k = pc.size * (0.58 + pc.looseness * 0.25) * (1 - s) + 0.16 * pc.scale * s;
+      const pad = k * 0.5 + pc.size * (0.65 + pc.looseness * 0.5) * (1 - s) + 0.08;
       objA[o].set(pc.p.x, pc.p.y, pc.p.z, maxR + pad);
       objB[o].set(start, b - start, pc.alpha, pc.f);
-      // Gradually transition noise frequency from parent cloud into fine wool curls
       const freq = pc.noiseFreq + (0.62 - pc.noiseFreq) * s;
       objC[o].set(pc.size, k, freq, pc.seed);
       objD[o].set(-1e4, 0, Math.cos(pc.heading), Math.sin(pc.heading));
       objE[o].set(pc.looseness, pc.density, 1.0, 0);
+      // Continuous noise frame: matches parent cloud exactly at t=0, then rides with pc.p
+      const nScale = pc.noiseUnit0 * (pc.size / Math.max(pc.size0, 0.05));
+      const nox = pc.p.x - pc.noiseOffset.x * (nScale / Math.max(pc.noiseUnit0, 0.05));
+      const noy = pc.p.y - pc.noiseOffset.y * (nScale / Math.max(pc.noiseUnit0, 0.05));
+      const noz = pc.p.z - pc.noiseOffset.z * (nScale / Math.max(pc.noiseUnit0, 0.05));
+      objN[o].set(nox, noy, noz, Math.max(nScale, pc.size));
       o++;
     }
     u.uObjCount.value = o;
