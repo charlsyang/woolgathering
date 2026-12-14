@@ -34,67 +34,41 @@ export class CloudField {
     this.neck = null;
     this.stub = null; // retracting parent-side bridge stub right after a snap
 
-    // Diverse, non-dumpling cloudscape across near, mid, and far depths:
-    // varied silhouettes (wind-sheared anvil, wide broken shelf, loose diffuse
-    // fractocumulus, double-crested billow, airy tuft) with distinct densities
-    // and soft organic undersides instead of flat-bottomed triangles.
-    // 1) Near / foreground-sky clouds (closer, finer billow texture)
-    this.makeCloud(-58, 37, -166, 0.88, { shape: 'sheared', looseness: 0.10, density: 1.12, noiseFreq: 0.42, flatBase: 0.35, stretchX: 0.78, drift: 1.12 });
-    this.makeCloud(86, 36, -172, 0.62, { shape: 'tuft', looseness: 0.42, density: 0.64, noiseFreq: 0.46, flatBase: 0.0, stretchX: 0.82, drift: 1.15 });
+    // 1) Near / foreground-sky cumulus: closer to camera, finer billow texture
+    this.makeCloud(-52, 35, -162, 0.86, { shape: 'tower', looseness: 0.0, density: 1.15, noiseFreq: 0.42, drift: 1.15 });
+    this.makeCloud(84, 34, -172, 0.58, { shape: 'puff', looseness: 0.12, density: 0.92, noiseFreq: 0.46, drift: 1.1 });
 
-    // 2) Mid-distance sculpted + loose diffuse clouds (strong shape & density diversity)
-    this.makeCloud(26, 56, -248, 1.14, { shape: 'double', looseness: 0.14, density: 1.05, noiseFreq: 0.32, flatBase: 0.28, stretchX: 0.84, drift: 0.90 });
-    this.makeCloud(-14, 44, -214, 0.95, { shape: 'wisp', looseness: 0.62, density: 0.44, noiseFreq: 0.36, flatBase: 0.0, stretchX: 0.56, drift: 1.02 });
-    this.makeCloud(-138, 55, -264, 1.18, { shape: 'shelf', looseness: 0.26, density: 0.84, noiseFreq: 0.29, flatBase: 0.22, stretchX: 0.62, drift: 0.86 });
-    this.makeCloud(158, 46, -236, 0.92, { shape: 'wisp', looseness: 0.54, density: 0.52, noiseFreq: 0.34, flatBase: 0.0, stretchX: 0.65, drift: 0.96 });
+    // 2) Mid-distance sculpted cumulus banks (varied size, height & density)
+    this.makeCloud(32, 54, -252, 1.12, { shape: 'bank', looseness: 0.04, density: 1.08, noiseFreq: 0.32, drift: 0.9 });
+    this.makeCloud(-142, 56, -268, 1.18, { shape: 'drift', looseness: 0.14, density: 0.9, noiseFreq: 0.30, drift: 0.85 });
+    this.makeCloud(164, 44, -238, 0.84, { shape: 'puff', looseness: 0.18, density: 0.86, noiseFreq: 0.33, drift: 0.95 });
 
-    // 3) Barely-there ethereal misty veils softly drifting between clouds
-    this.makeCloud(-36, 49, -228, 1.12, { shape: 'veil', looseness: 0.94, density: 0.095, noiseFreq: 0.24, flatBase: 0.0, stretchX: 0.32, drift: 1.04, pickable: false });
-    this.makeCloud(72, 53, -246, 1.24, { shape: 'veil', looseness: 0.96, density: 0.085, noiseFreq: 0.22, flatBase: 0.0, stretchX: 0.30, drift: 0.92, pickable: false });
+    // 3) Ethereal, barely-there misty wisps softly linking the denser clouds
+    this.makeCloud(-12, 46, -216, 1.08, { shape: 'veil', looseness: 0.94, density: 0.10, noiseFreq: 0.24, flatBase: 0, stretchX: 0.32, drift: 1.05, pickable: false });
+    this.makeCloud(68, 52, -242, 1.22, { shape: 'veil', looseness: 0.96, density: 0.085, noiseFreq: 0.22, flatBase: 0, stretchX: 0.30, drift: 0.92, pickable: false });
+    this.makeCloud(-98, 54, -250, 1.15, { shape: 'veil', looseness: 0.92, density: 0.095, noiseFreq: 0.24, flatBase: 0, stretchX: 0.34, drift: 0.95, pickable: false });
 
-    // 4) Far / high distant cloud decks (broad wind-swept bands & soft haze)
-    this.makeCloud(-30, 126, -515, 2.05, { shape: 'shelf', looseness: 0.38, density: 0.64, noiseFreq: 0.20, flatBase: 0.18, stretchX: 0.54, drift: 0.55 });
-    this.makeCloud(152, 110, -560, 2.25, { shape: 'sheared', looseness: 0.48, density: 0.54, noiseFreq: 0.18, flatBase: 0.12, stretchX: 0.58, drift: 0.50 });
-    this.makeCloud(-195, 118, -540, 2.1, { shape: 'veil', looseness: 0.95, density: 0.09, noiseFreq: 0.17, flatBase: 0.0, stretchX: 0.34, drift: 0.48, pickable: false });
-  }
-
-  // Regenerate cloud shapes, densities & looseness with a fresh random arrangement
-  shuffle() {
-    if (this.grab) this.endGrab();
-    this.clouds.length = 0;
-    this.neck = null;
-    this.stub = null;
-    const shapes = ['sheared', 'double', 'shelf', 'wisp', 'tuft'];
-    const pick = () => shapes[Math.floor(Math.random() * shapes.length)];
-    const r = (a, b) => a + (b - a) * Math.random();
-    this.makeCloud(r(-75, -38), r(33, 44), r(-180, -152), r(0.76, 0.98), { shape: pick(), looseness: r(0.06, 0.32), density: r(0.82, 1.18), noiseFreq: r(0.38, 0.46), flatBase: r(0.0, 0.35), stretchX: r(0.62, 0.92), drift: 1.12 });
-    this.makeCloud(r(62, 102), r(32, 46), r(-190, -158), r(0.55, 0.85), { shape: pick(), looseness: r(0.22, 0.58), density: r(0.48, 0.92), noiseFreq: r(0.40, 0.48), flatBase: r(0.0, 0.22), stretchX: r(0.58, 0.92), drift: 1.10 });
-    this.makeCloud(r(8, 48), r(48, 62), r(-270, -230), r(0.95, 1.28), { shape: pick(), looseness: r(0.08, 0.42), density: r(0.68, 1.12), noiseFreq: r(0.28, 0.36), flatBase: r(0.0, 0.32), stretchX: r(0.55, 0.88), drift: 0.90 });
-    this.makeCloud(r(-32, 14), r(38, 52), r(-230, -198), r(0.82, 1.10), { shape: 'wisp', looseness: r(0.48, 0.72), density: r(0.35, 0.58), noiseFreq: r(0.30, 0.40), flatBase: 0.0, stretchX: r(0.46, 0.68), drift: 1.02 });
-    this.makeCloud(r(-155, -115), r(48, 64), r(-280, -245), r(1.0, 1.3), { shape: pick(), looseness: r(0.18, 0.48), density: r(0.62, 1.0), noiseFreq: r(0.26, 0.34), flatBase: r(0.0, 0.25), stretchX: r(0.52, 0.82), drift: 0.86 });
-    this.makeCloud(r(135, 175), r(42, 56), r(-255, -220), r(0.75, 1.05), { shape: pick(), looseness: r(0.32, 0.64), density: r(0.42, 0.82), noiseFreq: r(0.30, 0.38), flatBase: 0.0, stretchX: r(0.54, 0.82), drift: 0.96 });
-    this.makeCloud(r(-55, -10), r(45, 56), -228, 1.12, { shape: 'veil', looseness: 0.94, density: 0.095, noiseFreq: 0.24, flatBase: 0.0, stretchX: 0.32, drift: 1.04, pickable: false });
-    this.makeCloud(r(50, 90), r(48, 60), -246, 1.24, { shape: 'veil', looseness: 0.96, density: 0.085, noiseFreq: 0.22, flatBase: 0.0, stretchX: 0.30, drift: 0.92, pickable: false });
-    this.makeCloud(r(-50, 10), r(115, 138), -515, r(1.85, 2.25), { shape: 'shelf', looseness: r(0.30, 0.52), density: r(0.52, 0.76), noiseFreq: 0.20, flatBase: r(0.0, 0.2), stretchX: r(0.48, 0.68), drift: 0.55 });
-    this.makeCloud(r(125, 180), r(102, 124), -560, r(2.0, 2.4), { shape: 'sheared', looseness: r(0.36, 0.60), density: r(0.44, 0.68), noiseFreq: 0.18, flatBase: r(0.0, 0.15), stretchX: r(0.50, 0.72), drift: 0.50 });
-    this.makeCloud(-195, 118, -540, 2.1, { shape: 'veil', looseness: 0.95, density: 0.09, noiseFreq: 0.17, flatBase: 0.0, stretchX: 0.34, drift: 0.48, pickable: false });
+    // 4) Far / high distant cloud banks (broader texture, softer aerial perspective)
+    this.makeCloud(-24, 122, -510, 2.0, { shape: 'bank', looseness: 0.28, density: 0.72, noiseFreq: 0.21, drift: 0.55 });
+    this.makeCloud(160, 108, -560, 2.2, { shape: 'drift', looseness: 0.38, density: 0.62, noiseFreq: 0.19, drift: 0.5 });
+    this.makeCloud(-195, 118, -540, 2.1, { shape: 'veil', looseness: 0.95, density: 0.09, noiseFreq: 0.17, flatBase: 0, stretchX: 0.34, drift: 0.48, pickable: false });
   }
 
   makeCloud(x, y, z, scale, opts = {}) {
     const {
-      shape = 'double',
-      looseness = 0.15,
+      shape = 'bank',
+      looseness = 0.0,
       density = 1.0,
       noiseFreq = 0.32,
-      flatBase = 0.25,
-      stretchX = 0.8,
+      flatBase = 1.0,
+      stretchX = 1.0,
       drift = 0.9,
       pickable = true,
     } = opts;
     const unit = 6.6 * scale;
     const cl = {
       c: new V3(x, y, z), off: new V3(), offV: new V3(), q: 0, qv: 0,
-      unit, nodes: [], alpha: 1, seed: rnd() * 10, baseY: y - unit * 0.68,
+      unit, nodes: [], alpha: 1, seed: rnd() * 10, baseY: y - unit * 0.52,
       looseness, density, noiseFreq, flatBase, stretchX, drift, pickable,
       wrapHalf: z < -380 ? 440 : 250,
     };
@@ -104,79 +78,66 @@ export class CloudField {
       g: 1, gv: 0, alive: true, grabbed: false, regrow: 0, ph: rnd() * 6.283, nb: [], tear: 0,
     });
 
-    if (shape === 'sheared') {
-      // Wind-swept asymmetric cumulus: leaning head on one side, ragged trailing tail on the other,
-      // uneven undulating belly (breaks the symmetric triangle/dumpling silhouette!)
-      add(-3.6, rr(0.35, 0.65), rr(-0.3, 0.3), rr(0.75, 0.95));
-      add(-2.1, rr(-0.25, 0.15), rr(-0.35, 0.35), rr(1.18, 1.38));
-      add(-0.6, rr(-0.45, -0.05), rr(-0.35, 0.35), rr(1.26, 1.44));
-      add(0.95, rr(-0.15, 0.25), rr(-0.35, 0.35), rr(1.08, 1.26));
-      add(2.45, rr(0.25, 0.55), rr(-0.3, 0.3), rr(0.82, 1.0));
-      add(3.85, rr(0.55, 0.85), rr(-0.25, 0.25), rr(0.58, 0.74));
-      // Tall swept turret offset strongly to the left + leaning top
-      add(-1.95, rr(0.95, 1.25), rr(-0.25, 0.25), rr(1.15, 1.32));
-      add(-2.55, rr(1.75, 2.05), rr(-0.2, 0.2), rr(0.86, 1.04));
-      add(-0.65, rr(1.15, 1.42), rr(-0.25, 0.25), rr(0.92, 1.10));
-      // Soft hanging belly puff & front/back volume
-      add(-1.2, rr(-0.72, -0.45), 0.75, rr(0.76, 0.92));
-      add(0.4, 0.45, -1.05, rr(0.88, 1.05));
-    } else if (shape === 'double') {
-      // Double-crested saddle cumulus: two distinct offset billow heads with a dipped waist
-      // and soft irregular bottom lobes (no central pyramid peak!)
-      add(-3.4, rr(-0.2, 0.2), rr(-0.3, 0.3), rr(0.88, 1.06));
-      add(-1.95, rr(-0.4, -0.05), rr(-0.3, 0.3), rr(1.22, 1.38));
-      add(-0.35, rr(-0.25, 0.1), rr(-0.3, 0.3), rr(0.98, 1.14)); // thinner waist/saddle
-      add(1.35, rr(-0.45, -0.1), rr(-0.3, 0.3), rr(1.28, 1.44));
-      add(2.95, rr(-0.1, 0.25), rr(-0.3, 0.3), rr(0.96, 1.14));
-      add(4.2, rr(0.25, 0.55), rr(-0.25, 0.25), rr(0.64, 0.82));
-      // Left crest
-      add(-2.15, rr(0.85, 1.15), rr(-0.25, 0.25), rr(1.05, 1.22));
-      // Right taller crest
-      add(1.65, rr(0.95, 1.25), rr(-0.25, 0.25), rr(1.16, 1.32));
-      add(2.25, rr(1.65, 1.92), rr(-0.2, 0.2), rr(0.82, 0.98));
-      // Hanging underside depth
-      add(0.9, rr(-0.68, -0.4), 0.95, rr(0.82, 0.96));
-      add(-1.5, 0.25, -1.05, rr(0.90, 1.06));
-    } else if (shape === 'shelf') {
-      // Long, low-slung undulating stratocumulus ribbon — broad, flat-ish, multi-humped
-      add(-4.5, rr(0.1, 0.45), rr(-0.35, 0.35), rr(0.72, 0.90));
-      add(-2.9, rr(-0.25, 0.15), rr(-0.35, 0.35), rr(1.02, 1.18));
-      add(-1.2, rr(-0.35, 0.05), rr(-0.35, 0.35), rr(1.12, 1.28));
-      add(0.55, rr(-0.2, 0.2), rr(-0.35, 0.35), rr(1.06, 1.22));
-      add(2.25, rr(-0.3, 0.1), rr(-0.35, 0.35), rr(1.10, 1.26));
-      add(3.9, rr(-0.05, 0.3), rr(-0.35, 0.35), rr(0.86, 1.02));
-      add(5.2, rr(0.25, 0.55), rr(-0.3, 0.3), rr(0.62, 0.78));
-      add(-1.7, rr(0.55, 0.80), rr(-0.25, 0.25), rr(0.84, 1.00));
-      add(1.65, rr(0.62, 0.88), rr(-0.25, 0.25), rr(0.88, 1.04));
-      add(0.1, 0.15, 0.95, rr(0.86, 1.0));
-      add(-0.8, 0.1, -0.95, rr(0.82, 0.96));
-    } else if (shape === 'wisp') {
-      // Loosely-formed, broken, airy fractocumulus drifting in uneven ragged clusters
-      add(-3.4, rr(-0.35, 0.45), rr(-0.5, 0.5), rr(0.88, 1.10));
-      add(-1.5, rr(0.05, 0.65), rr(-0.5, 0.5), rr(1.06, 1.26));
-      add(0.45, rr(-0.45, 0.25), rr(-0.5, 0.5), rr(0.95, 1.18));
-      add(2.35, rr(0.15, 0.75), rr(-0.5, 0.5), rr(1.02, 1.22));
-      add(3.95, rr(-0.15, 0.45), rr(-0.4, 0.4), rr(0.75, 0.96));
-      add(-0.55, rr(0.75, 1.15), rr(-0.35, 0.35), rr(0.78, 0.98));
-      add(1.45, rr(-0.65, -0.25), rr(-0.35, 0.35), rr(0.72, 0.92));
-    } else if (shape === 'tuft') {
-      // Irregular, airy floating cumulus tuft — lopsided, soft bottom, no flat shelf
-      add(-1.85, rr(0.15, 0.45), rr(-0.3, 0.3), rr(0.78, 0.95));
-      add(-0.35, rr(-0.28, 0.08), rr(-0.3, 0.3), rr(1.08, 1.24));
-      add(1.15, rr(-0.08, 0.28), rr(-0.3, 0.3), rr(0.92, 1.10));
-      add(2.35, rr(0.30, 0.60), rr(-0.25, 0.25), rr(0.66, 0.82));
-      add(-0.85, rr(0.65, 0.92), rr(-0.25, 0.25), rr(0.82, 0.98));
-      add(0.55, rr(0.55, 0.85), rr(-0.25, 0.25), rr(0.74, 0.90));
-      add(0.1, -0.15, 0.85, rr(0.76, 0.92));
+    if (shape === 'tower') {
+      // Sculptural cumulus congestus: broad deck with an asymmetrical billowing turret
+      add(-3.1, 0.02, rr(-0.3, 0.3), rr(0.88, 1.05));
+      add(-1.65, -0.05, rr(-0.3, 0.3), rr(1.25, 1.42));
+      add(-0.05, -0.06, rr(-0.3, 0.3), rr(1.36, 1.52));
+      add(1.55, 0.0, rr(-0.3, 0.3), rr(1.18, 1.34));
+      add(3.05, 0.08, rr(-0.3, 0.3), rr(0.82, 0.98));
+      add(-1.2, rr(1.0, 1.22), rr(-0.25, 0.25), rr(1.18, 1.36));
+      add(0.45, rr(0.88, 1.1), rr(-0.25, 0.25), rr(1.06, 1.22));
+      add(2.0, rr(0.55, 0.72), rr(-0.25, 0.25), rr(0.78, 0.94));
+      add(-0.65, rr(1.82, 2.08), rr(-0.2, 0.2), rr(0.95, 1.12));
+      add(-1.65, rr(1.42, 1.65), rr(-0.2, 0.2), rr(0.72, 0.88));
+      add(-0.4, 0.48, 1.15, 1.05);
+      add(0.85, 0.45, -1.1, 1.02);
+    } else if (shape === 'bank') {
+      // Wide, sweeping multi-lobe cumulus bank
+      add(-3.8, 0.08, rr(-0.3, 0.3), rr(0.75, 0.92));
+      add(-2.3, 0.0, rr(-0.3, 0.3), rr(1.12, 1.28));
+      add(-0.7, -0.05, rr(-0.3, 0.3), rr(1.3, 1.46));
+      add(0.95, -0.05, rr(-0.3, 0.3), rr(1.36, 1.52));
+      add(2.55, 0.0, rr(-0.3, 0.3), rr(1.15, 1.3));
+      add(3.95, 0.08, rr(-0.3, 0.3), rr(0.78, 0.94));
+      add(-1.4, rr(0.68, 0.86), rr(-0.25, 0.25), rr(0.96, 1.14));
+      add(0.35, rr(0.98, 1.2), rr(-0.25, 0.25), rr(1.18, 1.34));
+      add(1.85, rr(0.86, 1.06), rr(-0.25, 0.25), rr(1.04, 1.18));
+      add(1.0, rr(1.62, 1.85), rr(-0.2, 0.2), rr(0.86, 1.02));
+      add(0.6, 0.42, 1.15, 1.06);
+      add(-0.9, 0.38, -1.1, 1.02);
+    } else if (shape === 'puff') {
+      // Compact, buoyant fair-weather cumulus tuft
+      add(-1.7, 0.05, rr(-0.25, 0.25), rr(0.88, 1.04));
+      add(-0.3, -0.04, rr(-0.25, 0.25), rr(1.18, 1.34));
+      add(1.15, 0.02, rr(-0.25, 0.25), rr(1.08, 1.22));
+      add(2.35, 0.1, rr(-0.25, 0.25), rr(0.72, 0.88));
+      add(-0.55, rr(0.75, 0.95), rr(-0.2, 0.2), rr(0.95, 1.1));
+      add(0.8, rr(0.65, 0.85), rr(-0.2, 0.2), rr(0.85, 1.0));
+      add(0.1, 0.32, 0.95, 0.92);
+      add(-0.2, 0.3, -0.95, 0.9);
+    } else if (shape === 'veil') {
+      // Long, loose smoky/misty connecting veil bridging denser clouds
+      add(-4.4, rr(-0.25, 0.25), rr(-0.4, 0.4), rr(1.05, 1.25));
+      add(-2.4, rr(-0.15, 0.35), rr(-0.4, 0.4), rr(1.3, 1.5));
+      add(-0.3, rr(-0.1, 0.4), rr(-0.4, 0.4), rr(1.38, 1.58));
+      add(1.85, rr(-0.2, 0.3), rr(-0.4, 0.4), rr(1.28, 1.48));
+      add(3.9, rr(-0.25, 0.25), rr(-0.4, 0.4), rr(1.0, 1.22));
+      add(-1.1, rr(0.45, 0.75), rr(-0.3, 0.3), rr(0.95, 1.15));
+      add(1.3, rr(0.35, 0.65), rr(-0.3, 0.3), rr(0.92, 1.12));
     } else {
-      // Ethereal misty veil connecting clouds
-      add(-4.4, rr(-0.35, 0.35), rr(-0.4, 0.4), rr(1.05, 1.25));
-      add(-2.4, rr(-0.2, 0.4), rr(-0.4, 0.4), rr(1.3, 1.5));
-      add(-0.3, rr(-0.15, 0.45), rr(-0.4, 0.4), rr(1.38, 1.58));
-      add(1.85, rr(-0.25, 0.35), rr(-0.4, 0.4), rr(1.28, 1.48));
-      add(3.9, rr(-0.3, 0.3), rr(-0.4, 0.4), rr(1.0, 1.22));
-      add(-1.1, rr(0.45, 0.78), rr(-0.3, 0.3), rr(0.95, 1.15));
-      add(1.3, rr(0.35, 0.68), rr(-0.3, 0.3), rr(0.92, 1.12));
+      // Elongated fair-weather drift cloud
+      add(-3.5, 0.05, rr(-0.3, 0.3), rr(0.78, 0.94));
+      add(-1.95, 0.0, rr(-0.3, 0.3), rr(1.1, 1.26));
+      add(-0.3, -0.04, rr(-0.3, 0.3), rr(1.24, 1.38));
+      add(1.35, 0.0, rr(-0.3, 0.3), rr(1.14, 1.28));
+      add(2.95, 0.06, rr(-0.3, 0.3), rr(0.8, 0.96));
+      add(-0.95, rr(0.7, 0.88), rr(-0.25, 0.25), rr(0.94, 1.1));
+      add(0.68, rr(0.76, 0.96), rr(-0.25, 0.25), rr(0.98, 1.14));
+      add(2.05, rr(0.48, 0.66), rr(-0.25, 0.25), rr(0.76, 0.9));
+      add(-0.1, rr(1.26, 1.45), rr(-0.2, 0.2), rr(0.8, 0.94));
+      add(0.3, 0.35, 1.05, 0.95);
+      add(-0.6, 0.35, -1.05, 0.95);
     }
 
     for (const a of cl.nodes) {

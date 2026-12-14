@@ -50,10 +50,10 @@ const U = {
   uDynShadow: { value: shadows.target.texture },
   uTerrainBounds: { value: new THREE.Vector4(TERRAIN_BOUNDS.minX, TERRAIN_BOUNDS.minZ, TERRAIN_BOUNDS.sizeX, TERRAIN_BOUNDS.sizeZ) },
   uDynBounds: { value: new THREE.Vector4(DYN_BOUNDS.minX, DYN_BOUNDS.minZ, DYN_BOUNDS.sizeX, DYN_BOUNDS.sizeZ) },
-  uMeadowBright: { value: 0.74 },
-  uMeadowSat: { value: 0.82 },
-  uMeadowWarmth: { value: 0.06 },
-  uMeadowShadow: { value: 0.45 },
+  uMeadowBright: { value: 0.71 },
+  uMeadowSat: { value: 1.01 },
+  uMeadowWarmth: { value: 0.40 },
+  uMeadowShadow: { value: 0.90 },
 };
 
 // ---------- world ----------
@@ -102,33 +102,23 @@ resize();
 
 const params = { focus: CAMERA.focusDistance, aperture: CAMERA.aperture, maxCoc: CAMERA.maxCoc, exposure: 1.0 };
 const cloudU = cloudRenderer.uniforms;
-createTuner(
-  [
-    {
-      title: 'Clouds — Shape & Density',
-      controls: [
-        { key: 'cloudLoose', label: 'Cloud Looseness', min: -0.25, max: 0.55, step: 0.02, get: () => cloudU.uCloudLoose.value, set: (v) => { cloudU.uCloudLoose.value = v; } },
-        { key: 'cloudSpread', label: 'Density Diversity', min: 0.0, max: 1.8, step: 0.02, get: () => cloudU.uCloudSpread.value, set: (v) => { cloudU.uCloudSpread.value = v; } },
-        { key: 'cloudTurb', label: 'Edge Turbulence', min: 0.5, max: 2.0, step: 0.02, get: () => cloudU.uCloudTurb.value, set: (v) => { cloudU.uCloudTurb.value = v; } },
-        { key: 'cloudFlat', label: 'Flat Bottom', min: 0.0, max: 1.0, step: 0.02, get: () => cloudU.uCloudFlat.value, set: (v) => { cloudU.uCloudFlat.value = v; } },
-        { key: 'cloudStretch', label: 'Horizontal Stretch', min: 0.45, max: 1.6, step: 0.02, get: () => cloudU.uCloudStretch.value, set: (v) => { cloudU.uCloudStretch.value = v; } },
-        { key: 'veilOpacity', label: 'Misty Veils', min: 0.0, max: 2.0, step: 0.02, get: () => cloudU.uVeilOpacity.value, set: (v) => { cloudU.uVeilOpacity.value = v; } },
-      ],
-    },
-    {
-      title: 'Meadow — Color',
-      controls: [
-        { key: 'meadowBright', label: 'Brightness', min: 0.35, max: 1.4, step: 0.02, get: () => U.uMeadowBright.value, set: (v) => { U.uMeadowBright.value = v; } },
-        { key: 'meadowSat', label: 'Saturation', min: 0.35, max: 1.4, step: 0.02, get: () => U.uMeadowSat.value, set: (v) => { U.uMeadowSat.value = v; } },
-        { key: 'meadowWarmth', label: 'Warmth / Hue', min: -0.5, max: 0.6, step: 0.02, get: () => U.uMeadowWarmth.value, set: (v) => { U.uMeadowWarmth.value = v; } },
-        { key: 'meadowShadow', label: 'Shadow Depth', min: 0.1, max: 0.9, step: 0.02, get: () => U.uMeadowShadow.value, set: (v) => { U.uMeadowShadow.value = v; } },
-      ],
-    },
-  ],
-  [
-    { label: 'Shuffle Cloud Shapes', onClick: () => field.shuffle() },
-  ],
-);
+createTuner([
+  {
+    title: 'Meadow — Color',
+    controls: [
+      { key: 'meadowBright', label: 'Brightness', min: 0.35, max: 1.4, step: 0.01, get: () => U.uMeadowBright.value, set: (v) => { U.uMeadowBright.value = v; } },
+      { key: 'meadowSat', label: 'Saturation', min: 0.35, max: 1.4, step: 0.01, get: () => U.uMeadowSat.value, set: (v) => { U.uMeadowSat.value = v; } },
+      { key: 'meadowWarmth', label: 'Warmth / Hue', min: -0.5, max: 0.6, step: 0.01, get: () => U.uMeadowWarmth.value, set: (v) => { U.uMeadowWarmth.value = v; } },
+      { key: 'meadowShadow', label: 'Shadow Depth', min: 0.1, max: 1.0, step: 0.01, get: () => U.uMeadowShadow.value, set: (v) => { U.uMeadowShadow.value = v; } },
+    ],
+  },
+  {
+    title: 'Clouds',
+    controls: [
+      { key: 'veilOpacity', label: 'Misty Veils', min: 0.0, max: 2.0, step: 0.02, get: () => cloudU.uVeilOpacity.value, set: (v) => { cloudU.uVeilOpacity.value = v; } },
+    ],
+  },
+]);
 let time = 0;
 function step(dt) {
   time += dt;
