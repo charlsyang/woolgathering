@@ -33,6 +33,11 @@ export class CloudRenderer {
       uSteps: { value: quality.cloudSteps },
       uLightSteps: { value: quality.lightSteps },
       uVeilOpacity: { value: 1.0 },
+      uCloudLoose: { value: 0.0 },
+      uCloudSpread: { value: 1.0 },
+      uCloudTurb: { value: 1.15 },
+      uCloudFlat: { value: 0.35 },
+      uCloudStretch: { value: 1.0 },
       uFrame: { value: 0 },
     };
     this.pass = new FullscreenPass(passMaterial(common + cloudFrag, this.uniforms));

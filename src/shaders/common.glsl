@@ -9,6 +9,10 @@ uniform sampler2D uTerrainLight;   // r: sun visibility, g: ambient occlusion
 uniform sampler2D uDynShadow;      // r: 1 = lit, darkened under sheep shadows
 uniform vec4 uTerrainBounds;       // minX, minZ, sizeX, sizeZ
 uniform vec4 uDynBounds;           // minX, minZ, sizeX, sizeZ
+uniform float uMeadowBright;
+uniform float uMeadowSat;
+uniform float uMeadowWarmth;
+uniform float uMeadowShadow;
 
 #define PI 3.14159265
 
@@ -85,6 +89,16 @@ vec3 skyColor(vec3 d) {
   // below the horizon, a soft warm floor for haze lookups
   c = mix(c, hz * 0.92, smoothstep(0.0, -0.2, y));
   return c;
+}
+
+// Live meadow color grading shared by grass blades and underlying hills.
+vec3 gradeMeadow(vec3 alb) {
+  float luma = dot(alb, vec3(0.2126, 0.7152, 0.0722));
+  vec3 c = mix(vec3(luma), alb, uMeadowSat);
+  // Warmth shifts smoothly between cool deep emerald (-) and warm golden-olive (+)
+  vec3 warmTint = vec3(1.0 + uMeadowWarmth * 0.42, 1.0 + uMeadowWarmth * 0.08, 1.0 - uMeadowWarmth * 0.45);
+  c *= max(warmTint, vec3(0.25)) * uMeadowBright;
+  return max(c, vec3(0.0));
 }
 
 // Aerial perspective: distance haze that picks up sky colour and sun glow.

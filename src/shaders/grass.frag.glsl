@@ -41,9 +41,11 @@ void main() {
   // Subtle golden tips on stray tall meadow stems
   alb = mix(alb, vec3(0.26, 0.27, 0.09), strayStem * smoothstep(0.55, 1.0, vT) * 0.42 * clamp(uDryMix, 0.0, 1.5));
   alb *= mix(0.88, 1.12, fract(shade * 7.31));
+  alb = gradeMeadow(alb);
 
-  // Soft, luminous root shading (lifted floor prevents dark/black speckles)
-  float selfShadow = mix(0.34, 1.0, smoothstep(0.0, 0.78, vT));
+  // Soft root shading controlled by live meadow shadow depth
+  float rootFloor = mix(0.56, 0.14, clamp(uMeadowShadow, 0.0, 1.0));
+  float selfShadow = mix(rootFloor, 1.0, smoothstep(0.0, 0.78, vT));
   alb = mix(alb * vec3(0.76, 0.86, 0.68), alb, smoothstep(0.0, 0.48, vT));
 
   float ndl = dot(N, L);
@@ -55,11 +57,12 @@ void main() {
   float spec = pow(max(dot(N, H), 0.0), 34.0);
   float rim = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 5.0);
 
-  vec3 glow = alb * vec3(1.55, 1.65, 0.58);
+  vec3 glow = alb * vec3(1.45, 1.50, 0.58);
   vec3 sunLit = uSunColor * sunVis * selfShadow;
-  vec3 skyFill = (uSkyAmbient * 1.15 + uGroundBounce * 0.45) * (0.48 + 0.52 * ao) * mix(0.55, 1.0, vT);
+  float ambFloor = mix(0.66, 0.24, clamp(uMeadowShadow, 0.0, 1.0));
+  vec3 skyFill = (uSkyAmbient * 1.05 + uGroundBounce * 0.38) * (ambFloor + (1.0 - ambFloor) * ao) * mix(0.52, 1.0, vT);
   vec3 col = alb * (skyFill + sunLit * direct);
-  col += glow * sunLit * (toward * 1.05 + through * 0.45) * (0.35 + 0.65 * vT);
+  col += glow * sunLit * (toward * 0.92 + through * 0.40) * (0.35 + 0.65 * vT);
   col += sunLit * spec * 0.15 * vT;
   col += vec3(0.75, 0.85, 0.62) * uSkyAmbient * rim * 0.35 * vT;
   col *= 1.0 + vGust * 0.25 * vT;

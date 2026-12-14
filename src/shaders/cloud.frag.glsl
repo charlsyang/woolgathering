@@ -22,6 +22,11 @@ uniform vec4 uNeckInfo;      // object index, mid radius, active
 uniform int uSteps;
 uniform int uLightSteps;
 uniform float uVeilOpacity;
+uniform float uCloudLoose;
+uniform float uCloudSpread;
+uniform float uCloudTurb;
+uniform float uCloudFlat;
+uniform float uCloudStretch;
 uniform float uFrame;
 uniform vec3 uCamPos;
 
@@ -83,35 +88,41 @@ float density(int o, vec3 p, bool detail) {
   vec4 E = uObjE[o];
   float size = C.x;
   float firm = uObjB[o].w;
-  float loose = E.x;
+  float isVeil = step(0.85, E.x);
+  // Apply live looseness & diversity spread to sky clouds (never to condensing sheep)
+  float baseLoose = E.x;
+  float spreadLoose = clamp(baseLoose * mix(0.45, 1.55, uCloudSpread * 0.5) + uCloudLoose * (1.0 - isVeil), 0.0, 0.96);
+  float loose = mix(spreadLoose, baseLoose, smoothstep(0.0, 0.35, firm));
   float sdf = objSdf(o, p);
-  float margin = mix(mix(0.78, 1.45, loose), 0.12, firm) * size;
+  float margin = mix(mix(0.85, 1.5, loose), 0.12, firm) * size;
   if (sdf > margin) return 0.0;
 
   vec3 local = (p - uObjN[o].xyz) / max(uObjN[o].w, 0.05);
   vec3 drift = vec3(uTime * mix(0.008, 0.018, loose), 0.0, uTime * 0.003);
-  vec3 stretched = vec3(local.x * E.z, local.y * mix(1.0, 1.45, loose), local.z);
+  float sx = mix(E.z / max(uCloudStretch, 0.35), 1.0, firm);
+  vec3 stretched = vec3(local.x * sx, local.y * mix(1.0, 1.45, loose), local.z);
   vec3 q = stretched * C.z + C.w * 7.31 + drift;
   vec4 n = texture(uNoise, q);
   float base = -sdf / size;
   float wf = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
 
-  // Looser clouds get stronger billowing turbulence & softer radial feathering
-  float turb = mix(0.94, 1.45, loose);
-  float cloud = base * mix(1.0, 0.62, loose) + (n.r - mix(0.5, 0.54, loose)) * turb + (wf - 0.5) * mix(0.3, 0.48, loose);
+  // Stronger organic turbulence breaks up smooth dumpling contours into ragged clouds
+  float turbScale = mix(uCloudTurb, 1.0, firm);
+  float turb = mix(0.98, 1.55, loose) * turbScale;
+  float cloud = base * mix(1.0, 0.58, loose) + (n.r - mix(0.50, 0.56, loose)) * turb + (wf - 0.5) * mix(0.34, 0.52, loose) * turbScale;
   if (detail) {
-    vec4 n2 = texture(uNoise, q * mix(3.8, 2.8, loose) + vec3(0.0, uTime * 0.012, 0.0));
+    vec4 n2 = texture(uNoise, q * mix(3.8, 2.7, loose) + vec3(0.0, uTime * 0.012, 0.0));
     float det = n2.g * 0.6 + n2.b * 0.4;
-    cloud -= (1.0 - det) * mix(0.32, 0.45, loose) * (1.0 - smoothstep(0.0, mix(0.46, 0.72, loose), cloud));
+    cloud -= (1.0 - det) * mix(0.36, 0.52, loose) * turbScale * (1.0 - smoothstep(0.0, mix(0.50, 0.78, loose), cloud));
   }
-  if (loose > 0.35) {
-    // Carve gossamer, semi-transparent wisps instead of heavy bounded fog blobs
-    float wisp = smoothstep(0.16, 0.92, cloud);
-    cloud = mix(cloud, pow(max(wisp, 1e-4), 1.75) * 0.65, smoothstep(0.35, 0.9, loose));
+  if (loose > 0.22) {
+    // Soften and feather loose/diffuse clouds so edges break apart organically
+    float wisp = smoothstep(mix(0.04, 0.18, loose), 0.92, cloud);
+    cloud = mix(cloud, pow(max(wisp, 1e-4), mix(1.2, 1.85, loose)) * mix(0.92, 0.62, loose), smoothstep(0.22, 0.9, loose));
   }
-  if (uObjD[o].y > 0.5) {
+  float flatAmt = uObjD[o].y * uCloudFlat;
+  if (flatAmt > 0.01) {
     float flatMask = 1.0;
-    // Never slice the pulled lobe or cotton bridge with the parent cloud's flat bottom!
     if (uNeckInfo.z > 0.5 && int(uNeckInfo.x) == o) {
       vec3 midN = mix(uNeckA.xyz, uNeckB.xyz, 0.55);
       float dPull = min(length(p - uNeckB.xyz), length(p - midN));
@@ -119,8 +130,7 @@ float density(int o, vec3 p, bool detail) {
       flatMask = smoothstep(rPull * 0.7, rPull * 1.9, dPull);
     }
     float hRel = (p.y - uObjD[o].x) / size;
-    cloud -= smoothstep(0.35, -0.15, hRel) * 0.8 * uObjD[o].y * flatMask;
-    cloud += smoothstep(0.6, 2.5, hRel) * 0.05;
+    cloud -= smoothstep(0.30, -0.25, hRel) * 0.72 * flatAmt * flatMask;
   }
   if (firm > 0.001) {
     vec3 woolLocal = (p - uObjA[o].xyz) / size;
@@ -132,8 +142,11 @@ float density(int o, vec3 p, bool detail) {
     float wool = base * 1.6 + (curls - 0.55) * 0.2;
     cloud = mix(cloud, wool, smoothstep(0.0, 0.85, firm));
   }
-  float veilGain = mix(1.0, uVeilOpacity, smoothstep(0.55, 0.85, loose));
-  float scale = mix(1.0, 26.0, firm * firm * firm) * mix(E.y * veilGain, 1.0, firm);
+  float veilGain = mix(1.0, uVeilOpacity, isVeil);
+  // Density diversity spread amplifies difference between dense & diffuse clouds
+  float densDiversified = mix(1.0, E.y, uCloudSpread);
+  float densFinal = isVeil > 0.5 ? E.y * veilGain : max(0.14, densDiversified);
+  float scale = mix(1.0, 26.0, firm * firm * firm) * mix(densFinal, 1.0, firm);
   return clamp(cloud, 0.0, 1.0) * scale;
 }
 
@@ -219,14 +232,15 @@ void main() {
     float size = C.x;
     float firm = uObjB[o].w;
     float alpha = uObjB[o].z;
-    float loose = E.x;
-    float isFlat = uObjD[o].y;
+    float isVeil = step(0.85, E.x);
+    float loose = mix(clamp(E.x * mix(0.45, 1.55, uCloudSpread * 0.5) + uCloudLoose * (1.0 - isVeil), 0.0, 0.96), E.x, smoothstep(0.0, 0.35, firm));
+    float isFlat = uObjD[o].y * uCloudFlat;
     float chord = tf[k] - tn[k];
     if (chord <= 0.0) continue;
-    int objSteps = loose > 0.6 ? max(20, uSteps * 2 / 3) : uSteps;
+    int objSteps = loose > 0.6 ? max(22, uSteps * 2 / 3) : uSteps;
     float ds = chord / float(objSteps);
     float t = tn[k] + ds * jitter;
-    float ext = mix(mix(5.5, 0.52, loose * loose), 9.0, firm) / size;
+    float ext = mix(mix(5.2, 0.52, loose * loose), 9.0, firm) / size;
     vec3 albedo = mix(vec3(1.0), vec3(0.8, 0.74, 0.64), firm);
     float lightStep0 = size * mix(0.2, 0.03, firm);
     float baseY = uObjD[o].x;

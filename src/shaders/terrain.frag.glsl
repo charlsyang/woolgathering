@@ -45,7 +45,7 @@ void main() {
   // so no dark bare earth ever peeks through between distant blades.
   float under = 1.0 - smoothstep(42.0, 86.0, d);
   vec3 lushFloor = vec3(0.055, 0.145, 0.026) * mix(0.85, 1.15, clumps);
-  vec3 alb = mix(green, lushFloor, under);
+  vec3 alb = gradeMeadow(mix(green, lushFloor, under));
 
   // Subtle sunlit rocky outcrops on steep hill shoulders (inspired by IMG_2078).
   float rockNoise = fbm2(vW.xz * 0.045 + vec2(3.0, 11.0));
