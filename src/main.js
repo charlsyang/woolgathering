@@ -14,6 +14,7 @@ import { Flock } from './sheep/flock.js';
 import { Pipeline } from './post/pipeline.js';
 import { CameraRig } from './core/cameraRig.js';
 import { Pointer, groundHit } from './interaction/pointer.js';
+import { GyroParallax } from './interaction/gyro.js';
 import { createTuner } from './ui/tuner.js';
 
 const canvas = document.getElementById('scene');
@@ -76,11 +77,19 @@ const cloudRenderer = new CloudRenderer(U, noiseTex, QUALITY);
 const pipeline = new Pipeline(renderer, QUALITY);
 
 // ---------- input ----------
+const gyro = new GyroParallax({
+  enabled: IS_COARSE,
+  onTilt: (nx, ny) => rig.tilt(nx, ny),
+});
+
 const pointer = new Pointer(canvas, camera, {
   onDown: (ray) => field.beginGrab(ray),
   onUp: () => field.endGrab(),
   onMove: (ndc, active, type) => {
-    if (type !== 'touch') rig.pointer(ndc.x, ndc.y);
+    if (type !== 'touch') {
+      if (type === 'mouse' && gyro.listening) gyro.stop();
+      rig.pointer(ndc.x, ndc.y);
+    }
     if (!active && type === 'mouse') canvas.style.cursor = field.pick(pointer.currentRay()) ? 'grab' : '';
   },
 });
@@ -123,6 +132,7 @@ let time = 0;
 function step(dt) {
   time += dt;
   U.uTime.value = time;
+  gyro.update(dt);
   rig.update(dt, time);
   const ray = pointer.currentRay();
   field.update(dt, time, ray, groundHit);
@@ -152,7 +162,7 @@ requestAnimationFrame(frame);
 
 // Debug / test hooks.
 window.__wool = {
-  THREE, camera, field, flock, params, U, pipeline, cloudRenderer, rig, shadows, renderer,
+  THREE, camera, field, flock, params, U, pipeline, cloudRenderer, rig, gyro, shadows, renderer,
   hold() { manual = true; },
   resume() { manual = false; last = performance.now(); requestAnimationFrame(frame); },
   step,

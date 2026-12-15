@@ -3,7 +3,8 @@ import { CAMERA } from '../config.js';
 import { terrainHeight } from '../world/heightfield.js';
 
 // Fixed framing with a little parallax: the camera drifts with the pointer
-// while staying aimed at the focus plane, so near grass slides past the hills.
+// (or mobile gyroscope tilt) while staying aimed at the focus plane, so near
+// grass slides past the hills.
 export class CameraRig {
   constructor(camera) {
     this.camera = camera;
@@ -12,16 +13,27 @@ export class CameraRig {
     this.current = new THREE.Vector2();
     this.look = new THREE.Vector3();
     this.idle = 0;
+    this.smoothing = 2.2;
   }
 
   pointer(nx, ny) {
     this.target.set(nx, ny);
     this.idle = 0;
+    this.smoothing = 2.2;
+  }
+
+  tilt(nx, ny) {
+    this.target.set(
+      THREE.MathUtils.clamp(nx, -1, 1),
+      THREE.MathUtils.clamp(ny, -1, 1),
+    );
+    this.idle = 0;
+    this.smoothing = 6.5;
   }
 
   update(dt, time) {
     this.idle += dt;
-    const k = 1 - Math.exp(-dt * 2.2);
+    const k = 1 - Math.exp(-dt * this.smoothing);
     // gentle breathing drift when the pointer is still or absent
     const bx = this.target.x + Math.sin(time * 0.13) * 0.12;
     const by = this.target.y + Math.sin(time * 0.17 + 1.3) * 0.08;
