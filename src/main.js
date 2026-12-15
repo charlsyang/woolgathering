@@ -132,18 +132,20 @@ function step(dt) {
   pipeline.render(scene, camera, cloudRenderer, time, params);
 }
 
-let last = performance.now(), manual = false, slow = 0, frames = 0;
+let last = performance.now(), manual = false, slow = 0, frames = 0, pendingDpr = null;
 function frame() {
   if (manual) return;
   requestAnimationFrame(frame);
   const now = performance.now();
   const raw = (now - last) / 1000;
   last = now;
+  // Resizing clears the canvas, so do it before drawing, never after.
+  if (pendingDpr !== null) { dpr = pendingDpr; pendingDpr = null; resize(); }
   step(Math.min(0.05, Math.max(0.001, raw)));
   frames++;
   if (frames > 60) {
     if (raw > 0.024) slow++; else slow = Math.max(0, slow - 1);
-    if (slow > 50 && dpr > 1) { dpr = Math.max(1, dpr - 0.25); slow = 0; resize(); }
+    if (slow > 50 && dpr > 1) { pendingDpr = Math.max(1, dpr - 0.25); slow = 0; }
   }
 }
 requestAnimationFrame(frame);

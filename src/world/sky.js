@@ -20,7 +20,8 @@ export function createSky(uniforms) {
       fragmentShader: common + skyFrag,
     }),
   );
-  mesh.renderOrder = -10;
+  // Last, so the depth test rejects every sky pixel the terrain already covers.
+  mesh.renderOrder = 10;
   mesh.frustumCulled = false;
   return mesh;
 }

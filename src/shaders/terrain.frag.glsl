@@ -31,28 +31,35 @@ void main() {
     N = normalize(vec3(N.x - grad.x * bump, N.y, N.z - grad.y * bump));
   }
 
-  // Albedo: lush patches, drier straw patches, fine grass grain, rocky outcrops.
-  float lush = fbm2(vW.xz * 0.03);
-  float fine = vnoise(vW.xz * 0.45) * 0.55 + vnoise(vW.xz * 1.85) * 0.45;
+  // Albedo. Past ~42 m the grass thins and the ground shows through, so only
+  // there do we pay for the lush/dry/grain/streak noise.
   float clumps = vnoise(vW.xz * 0.12) * 0.55 + vnoise(vW.xz * 0.27 + 4.0) * 0.45;
-  float streak = vnoise(vec2(dot(vW.xz, uWindDir) * 0.16, dot(vW.xz, vec2(-uWindDir.y, uWindDir.x)) * 0.65));
-  float dry = smoothstep(0.48, 0.78, fbm2(vW.xz * 0.012 + 40.0));
-  vec3 green = mix(vec3(0.03, 0.075, 0.018), vec3(0.075, 0.15, 0.032), lush);
-  green = mix(green, vec3(0.19, 0.17, 0.065), dry * 0.55);
-  green *= mix(0.76, 1.18, fine) * mix(0.72, 1.22, clumps) * mix(0.88, 1.12, streak);
-
-  // Under the grass blades the ground matches the lush mid-green sward closely
-  // so no dark bare earth ever peeks through between distant blades.
+  float fine = 0.0;
   float under = 1.0 - smoothstep(42.0, 86.0, d);
   vec3 lushFloor = vec3(0.055, 0.145, 0.026) * mix(0.85, 1.15, clumps);
-  vec3 alb = gradeMeadow(mix(green, lushFloor, under));
+  vec3 ground = lushFloor;
+  if (under < 1.0) {
+    float lush = fbm2(vW.xz * 0.03);
+    fine = vnoise(vW.xz * 0.45) * 0.55 + vnoise(vW.xz * 1.85) * 0.45;
+    float streak = vnoise(vec2(dot(vW.xz, uWindDir) * 0.16, dot(vW.xz, vec2(-uWindDir.y, uWindDir.x)) * 0.65));
+    float dry = smoothstep(0.48, 0.78, fbm2(vW.xz * 0.012 + 40.0));
+    vec3 green = mix(vec3(0.03, 0.075, 0.018), vec3(0.075, 0.15, 0.032), lush);
+    green = mix(green, vec3(0.19, 0.17, 0.065), dry * 0.55);
+    green *= mix(0.76, 1.18, fine) * mix(0.72, 1.22, clumps) * mix(0.88, 1.12, streak);
+    ground = mix(green, lushFloor, under);
+  }
+  vec3 alb = gradeMeadow(ground);
 
   // Subtle sunlit rocky outcrops on steep hill shoulders (inspired by IMG_2078).
-  float rockNoise = fbm2(vW.xz * 0.045 + vec2(3.0, 11.0));
-  float steep = smoothstep(0.88, 0.72, vN.y) * smoothstep(0.52, 0.74, rockNoise);
-  steep *= smoothstep(75.0, 140.0, d);
-  vec3 rockCol = mix(vec3(0.24, 0.2, 0.16), vec3(0.46, 0.36, 0.27), fine) * mix(0.75, 1.15, clumps);
-  alb = mix(alb, rockCol, steep);
+  // The mask is zero inside 75 m, so skip the noise there.
+  float steep = 0.0;
+  if (d > 75.0) {
+    float rockNoise = fbm2(vW.xz * 0.045 + vec2(3.0, 11.0));
+    steep = smoothstep(0.88, 0.72, vN.y) * smoothstep(0.52, 0.74, rockNoise);
+    steep *= smoothstep(75.0, 140.0, d);
+    vec3 rockCol = mix(vec3(0.24, 0.2, 0.16), vec3(0.46, 0.36, 0.27), fine) * mix(0.75, 1.15, clumps);
+    alb = mix(alb, rockCol, steep);
+  }
 
   float ndl = dot(N, uSunDir);
   float wrap = clamp((ndl + 0.26) / 1.26, 0.0, 1.0);
@@ -61,10 +68,13 @@ void main() {
   float toward = pow(clamp(dot(-V, uSunDir), 0.0, 1.0), 2.0);
 
   // Wind sheen: gusts flatten the blades and flash their pale sides.
-  float g = gustAt(vW.xz, uTime);
-  float sheenFade = smoothstep(18.0, 70.0, d) * (1.0 - steep);
-  alb *= 1.0 + g * 0.42 * sheenFade;
-  alb = mix(alb, vec3(0.28, 0.34, 0.11), g * 0.16 * sheenFade);
+  // sheenFade is zero inside 18 m.
+  if (d > 18.0) {
+    float g = gustAt(vW.xz, uTime);
+    float sheenFade = smoothstep(18.0, 70.0, d) * (1.0 - steep);
+    alb *= 1.0 + g * 0.42 * sheenFade;
+    alb = mix(alb, vec3(0.28, 0.34, 0.11), g * 0.16 * sheenFade);
+  }
 
   // Soften local micro-shadowing in the close focus meadow so hummocks read
   // as gentle luminous shade instead of dark black patches.

@@ -18,6 +18,19 @@ void main() {
   float t = clamp(aBlade.y, 0.0, 1.0);
   vec3 root = iRoot;
   float H = iShape.x * uBladeScale;
+
+  // Blades are scattered over a wider arc than the camera sees. Reject a blade
+  // whose root, padded by the farthest a gust can carry its tip, is outside the
+  // frustum before doing any of the bend math.
+  {
+    float pad = 3.0 * H + 0.5;
+    vec4 c = projectionMatrix * viewMatrix * vec4(root, 1.0);
+    float px = pad * projectionMatrix[0][0], py = pad * projectionMatrix[1][1], cw = c.w + pad;
+    if (c.x - px > cw || c.x + px < -cw || c.y - py > cw || c.y + py < -cw || c.w < -pad) {
+      gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+      return;
+    }
+  }
   float W = iShape.y;
   vec2 bladeSide = vec2(cos(iShape.z), sin(iShape.z));
   float lean = clamp(iShape.w * mix(0.65, 1.25, uWildness * 0.5 + 0.25), 0.1, 1.05);

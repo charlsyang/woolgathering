@@ -25,5 +25,6 @@ npm run preview  # preview production build
 - `src/sheep/` — shared smooth-minimum implicit body field, single-shell sculpted fleece with layered fur shells, and flock AI with cloud-to-sheep hatch animation
 - `src/post/pipeline.js` — HDR render pipeline with depth-aware cloud upsampling, golden-angle circular bokeh depth of field, bloom, and ACES filmic tone mapping
 - `src/shaders/` — GLSL3 vertex and fragment shaders
+- `scripts/gpu-profile.js` — per-pass GPU cost microbenchmark and A/B harness; eval it in the page of a dev build (see the header comment)
 - `docs/` — original prompt brief and reference photography
 - `legacy/` — original single-file HTML prototype
