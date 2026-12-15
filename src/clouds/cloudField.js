@@ -23,7 +23,7 @@ const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) 
 // physical world size in the meadow airspace so perspective scales naturally
 // with z-depth, and tighten/condense progressively as they near the ground.
 export class CloudField {
-  constructor({ onHatch, onTear }) {
+  constructor({ onHatch, onTear, onGrab, onStretch, onRelease, onLand, onRegrow } = {}) {
     this.clouds = [];
     this.pieces = [];
     this.grab = null;
@@ -31,6 +31,11 @@ export class CloudField {
     this.hasFinger = false;
     this.onHatch = onHatch;
     this.onTear = onTear;
+    this.onGrab = onGrab;
+    this.onStretch = onStretch;
+    this.onRelease = onRelease;
+    this.onLand = onLand;
+    this.onRegrow = onRegrow;
     this.neck = null;
     this.stub = null; // retracting parent-side bridge stub right after a snap
 
@@ -178,6 +183,7 @@ export class CloudField {
     if (!hit) return false;
     this.grab = { cloud: hit.cloud, node: hit.node, t: hit.t, piece: null };
     hit.node.grabbed = true;
+    this.onGrab?.(hit.node.p);
     return true;
   }
 
@@ -202,8 +208,10 @@ export class CloudField {
       } else {
         pc.landTarget = null;
       }
+      this.onRelease?.(pc.p);
     } else {
       g.node.grabbed = false;
+      this.onStretch?.(0, g.node.p, false);
     }
     this.grab = null;
     this.hasFinger = false;
@@ -326,7 +334,7 @@ export class CloudField {
       o.v.x += rr(-1, 1) * 0.22 * cl.unit * k;
       o.v.y += rr(-1, 1) * 0.22 * cl.unit * k;
     }
-    this.onTear?.();
+    this.onTear?.(piece.p);
   }
 
   update(dt, time, ray, groundHit) {
@@ -351,9 +359,13 @@ export class CloudField {
     }
     if (this.grab && !this.grab.piece && this.hasFinger) {
       const nd = this.grab.node;
+      const stretch = Math.min(1, nd.p.distanceTo(nd.tw) / (nd.tear * 0.90));
+      this.onStretch?.(stretch, nd.p, true);
       // Tear based on the actual stretched lobe distance so fast flicks still
       // visibly stretch the cotton bridge out before snapping free.
       if (nd.p.distanceTo(nd.tw) > nd.tear * 0.90) this.tearOff();
+    } else {
+      this.onStretch?.(0, null, false);
     }
     this.updatePieces(dt, time, ray, groundHit);
   }
@@ -399,7 +411,10 @@ export class CloudField {
       for (const n of cl.nodes) {
         if (!n.alive) {
           n.regrow -= dt;
-          if (n.regrow <= 0) { n.alive = true; n.p.copy(n.tw); n.v.set(0, 0, 0); n.g = 0.05; n.gv = 0; cl.qv -= 0.6; }
+          if (n.regrow <= 0) {
+            n.alive = true; n.p.copy(n.tw); n.v.set(0, 0, 0); n.g = 0.05; n.gv = 0; cl.qv -= 0.6;
+            this.onRegrow?.(n.p);
+          }
           continue;
         }
         n.gv += (40 * (1 - n.g) - 6 * n.gv) * dt; n.g += n.gv * dt;
@@ -477,10 +492,12 @@ export class CloudField {
         const bottom = (1 - pc.shape) * pc.size * 1.05 + pc.shape * BODY_CENTER[1] * pc.scale;
         const gy = terrainHeight(pc.p.x, pc.p.z);
         if (pc.p.y - bottom <= gy) {
+          const impact = Math.min(1.2, Math.abs(pc.v.y) / 9 + 0.45);
           pc.p.y = gy + bottom;
           pc.squashV -= Math.min(5.5, Math.abs(pc.v.y) * 0.45 + 2.2);
           pc.v.set(0, 0, 0);
           pc.state = 'landed';
+          this.onLand?.(pc.p, impact);
         }
       } else if (pc.state === 'landed') {
         pc.fallT += dt;

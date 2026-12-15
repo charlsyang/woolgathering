@@ -1,0 +1,454 @@
+// Healing Ghibli / pastoral golden-hour generative music engine:
+// - Warm breathing pad cycling slowly through nostalgic IVmaj9 -> V6/9 -> iii7 -> vi9 -> Imaj9 harmony
+// - Felt-piano / nylon-harp arpeggios & unhurried lyrical phrases
+// - Occasional distant airy flute/ocarina sigh
+// - Exposes current chord tones so cloud/sheep SFX always harmonize in key
+
+function midiToFreq(m) {
+  return 440 * Math.pow(2, (m - 69) / 12);
+}
+
+// Key of F Major — golden-hour pastoral progression (MIDI note numbers)
+const CHORDS = [
+  { name: 'Bbmaj9', pad: [46, 53, 57, 60, 62], harp: [58, 62, 65, 69, 72, 74], melody: [74, 72, 69, 77, 79] },
+  { name: 'C6/9',   pad: [48, 55, 57, 62, 64], harp: [60, 64, 67, 69, 74, 76], melody: [76, 74, 72, 79, 81] },
+  { name: 'Am7',    pad: [45, 52, 55, 60, 62], harp: [57, 60, 64, 67, 72, 76], melody: [72, 74, 76, 79, 76] },
+  { name: 'Dm9',    pad: [50, 57, 60, 64, 65], harp: [62, 65, 69, 72, 76, 77], melody: [77, 76, 74, 72, 69] },
+  { name: 'Gm9',    pad: [43, 50, 53, 57, 58], harp: [55, 58, 62, 65, 69, 74], melody: [74, 72, 70, 69, 74] },
+  { name: 'C9sus4', pad: [48, 53, 55, 58, 62], harp: [60, 65, 67, 70, 74, 77], melody: [77, 74, 72, 70, 72] },
+  { name: 'Fmaj9',  pad: [41, 48, 55, 57, 64], harp: [53, 57, 60, 64, 67, 72], melody: [72, 74, 77, 81, 79] },
+  { name: 'Fmaj7/A',pad: [45, 53, 60, 64, 67], harp: [57, 60, 64, 69, 72, 76], melody: [76, 74, 72, 69, 72] },
+];
+
+export const MUSIC_TRACKS = [
+  { id: 'flute', label: 'Flute', url: '/audio/music-flute.mp3', headTrim: 0.55, tailTrim: 2.1, crossfade: 6.5 },
+  { id: 'harp', label: 'Harp', url: '/audio/music-harp.mp3', headTrim: 0.0, tailTrim: 4.8, crossfade: 5.5 },
+  { id: 'procedural', label: 'Synth', url: null },
+];
+
+export class PastoralMusic {
+  constructor() {
+    this.engine = null;
+    this.chordIndex = 0;
+    this.chordTimer = 0.2;
+    this.arpTimer = 1.1;
+    this.arpStep = 0;
+    this.phraseTimer = 4.2;
+    this.fluteTimer = 11.0;
+    this.trackId = 'flute';
+    this.mediaTracks = new Map();
+    this.activeMediaId = null;
+  }
+
+  init(engine) {
+    this.engine = engine;
+    this.setTrack(this.trackId);
+  }
+
+  onResume() {
+    if (!this.activeMediaId) return;
+    const entry = this.mediaTracks.get(this.activeMediaId);
+    if (!entry) return;
+    const curr = entry.decks[entry.activeDeck];
+    if (curr.el.paused) curr.el.play().catch(() => { /* ignore */ });
+    if (entry.crossfading) {
+      const next = entry.decks[1 - entry.activeDeck];
+      if (next.el.paused) next.el.play().catch(() => { /* ignore */ });
+    }
+  }
+
+  getTrack() {
+    return this.trackId;
+  }
+
+  getOrCreateMediaTrack(track) {
+    if (this.mediaTracks.has(track.id)) return this.mediaTracks.get(track.id);
+    const ctx = this.engine.ctx;
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = 0;
+    masterGain.connect(this.engine.buses.music);
+
+    const makeDeck = () => {
+      const el = new Audio(track.url);
+      el.loop = false;
+      el.preload = 'auto';
+      el.crossOrigin = 'anonymous';
+      const source = ctx.createMediaElementSource(el);
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      source.connect(gain);
+      gain.connect(masterGain);
+      return { el, source, gain };
+    };
+
+    const entry = {
+      id: track.id,
+      track,
+      masterGain,
+      decks: [makeDeck(), makeDeck()],
+      activeDeck: 0,
+      crossfading: false,
+      fadeT: 0,
+    };
+    this.mediaTracks.set(track.id, entry);
+    return entry;
+  }
+
+  setTrack(trackId) {
+    const track = MUSIC_TRACKS.find((t) => t.id === trackId) || MUSIC_TRACKS[0];
+    this.trackId = track.id;
+    if (!this.engine?.ready) return;
+
+    const now = this.engine.ctx.currentTime;
+    // Fade out any currently playing audio file track
+    if (this.activeMediaId && this.activeMediaId !== track.id) {
+      const prev = this.mediaTracks.get(this.activeMediaId);
+      if (prev) {
+        prev.masterGain.gain.cancelScheduledValues(now);
+        prev.masterGain.gain.setTargetAtTime(0, now, 0.18);
+        setTimeout(() => {
+          if (this.activeMediaId !== prev.id) {
+            for (const d of prev.decks) d.el.pause();
+            prev.crossfading = false;
+            prev.fadeT = 0;
+          }
+        }, 700);
+      }
+      this.activeMediaId = null;
+    }
+
+    if (track.url) {
+      const entry = this.getOrCreateMediaTrack(track);
+      this.activeMediaId = track.id;
+      const curr = entry.decks[entry.activeDeck];
+      const other = entry.decks[1 - entry.activeDeck];
+      other.el.pause();
+      other.gain.gain.cancelScheduledValues(now);
+      other.gain.gain.setValueAtTime(0, now);
+      entry.crossfading = false;
+      entry.fadeT = 0;
+
+      if (curr.el.ended || curr.el.currentTime < track.headTrim) {
+        try { curr.el.currentTime = track.headTrim; } catch { /* metadata pending */ }
+      }
+      curr.gain.gain.cancelScheduledValues(now);
+      curr.gain.gain.setValueAtTime(1, now);
+      curr.el.play().catch(() => { /* waits for user gesture if needed */ });
+
+      entry.masterGain.gain.cancelScheduledValues(now);
+      entry.masterGain.gain.setTargetAtTime(0.88, now, 0.25);
+    } else {
+      // Reset timers so procedural music blooms softly right away
+      this.chordTimer = 0.1;
+      this.arpTimer = 0.9;
+    }
+  }
+
+  updateExternalCrossfade(dt) {
+    if (!this.activeMediaId) return;
+    const entry = this.mediaTracks.get(this.activeMediaId);
+    if (!entry) return;
+    const { track, decks } = entry;
+    const curr = decks[entry.activeDeck];
+    const next = decks[1 - entry.activeDeck];
+    const now = this.engine.ctx.currentTime;
+
+    // Recover seamlessly if tab was backgrounded and audio reached the very end
+    if (curr.el.ended) {
+      curr.el.currentTime = track.headTrim;
+      curr.gain.gain.setValueAtTime(0, now);
+      curr.gain.gain.setTargetAtTime(1, now, 0.4);
+      curr.el.play().catch(() => { /* ignore */ });
+      entry.crossfading = false;
+      entry.fadeT = 0;
+      return;
+    }
+
+    const dur = curr.el.duration;
+    if (!Number.isFinite(dur) || dur <= track.crossfade + track.tailTrim + 2 || curr.el.paused) return;
+
+    const triggerAt = dur - track.tailTrim - track.crossfade;
+    if (!entry.crossfading && curr.el.currentTime >= triggerAt) {
+      entry.crossfading = true;
+      entry.fadeT = 0;
+      try { next.el.currentTime = track.headTrim; } catch { /* ignore */ }
+      next.gain.gain.cancelScheduledValues(now);
+      next.gain.gain.setValueAtTime(0, now);
+      next.el.play().catch(() => { /* ignore */ });
+    }
+
+    if (entry.crossfading) {
+      entry.fadeT += dt;
+      const u = Math.min(1, entry.fadeT / track.crossfade);
+      // Equal-power crossfade so energy stays warm and level across the loop seam
+      const outGain = Math.cos(u * Math.PI * 0.5);
+      const inGain = Math.sin(u * Math.PI * 0.5);
+      curr.gain.gain.setTargetAtTime(outGain, now, 0.04);
+      next.gain.gain.setTargetAtTime(inGain, now, 0.04);
+
+      if (u >= 1) {
+        curr.el.pause();
+        try { curr.el.currentTime = track.headTrim; } catch { /* ignore */ }
+        curr.gain.gain.cancelScheduledValues(now);
+        curr.gain.gain.setValueAtTime(0, now);
+        next.gain.gain.setTargetAtTime(1, now, 0.04);
+        entry.activeDeck = 1 - entry.activeDeck;
+        entry.crossfading = false;
+        entry.fadeT = 0;
+      }
+    }
+  }
+
+  get usingExternal() {
+    return this.trackId !== 'procedural';
+  }
+
+  getCurrentChord() {
+    return CHORDS[this.chordIndex % CHORDS.length];
+  }
+
+  update(dt) {
+    if (!this.engine) return;
+
+    this.chordTimer -= dt;
+    if (this.chordTimer <= 0) {
+      const chord = CHORDS[this.chordIndex % CHORDS.length];
+      this.chordTimer = 7.6 + Math.random() * 1.8;
+      if (!this.usingExternal) {
+        this.playWarmPad(chord, this.chordTimer + 1.8);
+      }
+      this.chordIndex = (this.chordIndex + 1) % CHORDS.length;
+    }
+
+    if (this.usingExternal) {
+      this.updateExternalCrossfade(dt);
+      return;
+    }
+
+    // Gentle rubato harp / felt-piano arpeggio pulse
+    this.arpTimer -= dt;
+    if (this.arpTimer <= 0) {
+      const chord = CHORDS[(this.chordIndex + CHORDS.length - 1) % CHORDS.length];
+      const pattern = [0, 2, 3, 5, 4, 2, 1, 3];
+      const idx = pattern[this.arpStep % pattern.length];
+      const midi = chord.harp[idx % chord.harp.length];
+      const pan = ((idx / 5) - 0.5) * 0.55;
+      this.playFeltNote(midi, 0.11 + Math.random() * 0.04, 3.4, pan);
+      this.arpStep++;
+      // Slight human rubato spacing + occasional restful breath
+      const rest = this.arpStep % 6 === 0 ? 1.15 : 0;
+      this.arpTimer = 0.85 + Math.random() * 0.55 + rest;
+    }
+
+    // Sparse, singing Ghibli-style high melody phrase
+    this.phraseTimer -= dt;
+    if (this.phraseTimer <= 0) {
+      this.playLyricalPhrase();
+      this.phraseTimer = 7.5 + Math.random() * 6.5;
+    }
+
+    // Rare, healing distant flute / ocarina breath
+    this.fluteTimer -= dt;
+    if (this.fluteTimer <= 0) {
+      this.playAiryFlute();
+      this.fluteTimer = 15 + Math.random() * 12;
+    }
+  }
+
+  playWarmPad(chord, duration) {
+    const ctx = this.engine.ctx;
+    const now = ctx.currentTime + 0.04;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(520, now);
+    filter.frequency.linearRampToValueAtTime(860, now + duration * 0.45);
+    filter.frequency.linearRampToValueAtTime(480, now + duration);
+    filter.Q.value = 0.6;
+
+    const padGain = ctx.createGain();
+    padGain.gain.setValueAtTime(0.0001, now);
+    padGain.gain.linearRampToValueAtTime(0.11, now + 2.4);
+    padGain.gain.linearRampToValueAtTime(0.105, now + Math.max(2.6, duration - 2.6));
+    padGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    filter.connect(padGain);
+    padGain.connect(this.engine.buses.music);
+
+    const wet = ctx.createGain();
+    wet.gain.value = 0.55;
+    padGain.connect(wet);
+    wet.connect(this.engine.buses.musicReverb);
+
+    chord.pad.forEach((midi, i) => {
+      const freq = midiToFreq(midi);
+      const voiceGain = ctx.createGain();
+      // Gently weight root & fifth slightly warmer than upper extensions
+      voiceGain.gain.value = (i === 0 ? 0.24 : 0.17);
+
+      const osc1 = ctx.createOscillator();
+      osc1.type = i === 0 ? 'sine' : 'triangle';
+      osc1.frequency.value = freq;
+      osc1.detune.value = -4 + i * 1.4;
+
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'sine';
+      osc2.frequency.value = freq;
+      osc2.detune.value = 4 - i * 1.1;
+
+      const panner = this.engine.createPanner(((i / (chord.pad.length - 1)) - 0.5) * 0.65);
+
+      osc1.connect(voiceGain);
+      osc2.connect(voiceGain);
+      voiceGain.connect(panner);
+      panner.connect(filter);
+
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + duration + 0.1);
+      osc2.stop(now + duration + 0.1);
+    });
+  }
+
+  // Warm felt-piano / pastoral harp timbre
+  playFeltNote(midi, velocity = 0.14, decay = 3.2, pan = 0, delay = 0, bus = 'music') {
+    if (!this.engine || !this.engine.ready) return;
+    const ctx = this.engine.ctx;
+    const start = ctx.currentTime + 0.02 + delay;
+    const freq = midiToFreq(midi);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(Math.min(3400, freq * 4.2), start);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(420, freq * 1.45), start + 0.55);
+    filter.Q.value = 0.55;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, start);
+    env.gain.linearRampToValueAtTime(velocity, start + 0.016);
+    env.gain.exponentialRampToValueAtTime(velocity * 0.42, start + 0.35);
+    env.gain.exponentialRampToValueAtTime(0.0001, start + decay);
+
+    // Fundamental + woody 2nd harmonic + faint 3rd harmonic for acoustic warmth
+    const o1 = ctx.createOscillator();
+    o1.type = 'triangle';
+    o1.frequency.value = freq;
+
+    const o2 = ctx.createOscillator();
+    o2.type = 'sine';
+    o2.frequency.value = freq * 2;
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.24, start);
+    g2.gain.exponentialRampToValueAtTime(0.01, start + 0.45);
+
+    const o3 = ctx.createOscillator();
+    o3.type = 'sine';
+    o3.frequency.value = freq * 3;
+    const g3 = ctx.createGain();
+    g3.gain.setValueAtTime(0.06, start);
+    g3.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
+
+    const dryBus = this.engine.buses[bus] || this.engine.buses.music;
+    const revBus = this.engine.buses[`${bus}Reverb`] || this.engine.buses.musicReverb;
+
+    const panner = this.engine.createPanner(pan);
+    o1.connect(filter);
+    o2.connect(g2); g2.connect(filter);
+    o3.connect(g3); g3.connect(filter);
+    filter.connect(env);
+    env.connect(panner);
+    panner.connect(dryBus);
+
+    const wet = ctx.createGain();
+    wet.gain.value = 0.52;
+    panner.connect(wet);
+    wet.connect(revBus);
+
+    o1.start(start); o2.start(start); o3.start(start);
+    o1.stop(start + decay + 0.05);
+    o2.stop(start + decay + 0.05);
+    o3.stop(start + decay + 0.05);
+  }
+
+  playLyricalPhrase() {
+    const chord = CHORDS[(this.chordIndex + CHORDS.length - 1) % CHORDS.length];
+    const pool = chord.melody;
+    const count = Math.random() < 0.5 ? 2 : 3;
+    const startIdx = Math.floor(Math.random() * Math.max(1, pool.length - count + 1));
+    let delay = 0;
+    for (let i = 0; i < count; i++) {
+      const midi = pool[(startIdx + i) % pool.length];
+      const vel = (i === 0 ? 0.13 : 0.105) * (0.9 + Math.random() * 0.2);
+      this.playFeltNote(midi, vel, 3.8, -0.2 + i * 0.22, delay);
+      delay += 0.58 + Math.random() * 0.42;
+    }
+  }
+
+  playAiryFlute() {
+    const ctx = this.engine.ctx;
+    const chord = CHORDS[(this.chordIndex + CHORDS.length - 1) % CHORDS.length];
+    const midi = chord.melody[Math.floor(Math.random() * chord.melody.length)];
+    const freq = midiToFreq(midi);
+    const now = ctx.currentTime + 0.1;
+    const dur = 3.2 + Math.random() * 1.4;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq * 0.992, now);
+    osc.frequency.exponentialRampToValueAtTime(freq, now + 0.35);
+
+    // Gentle breath vibrato
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 4.6;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = freq * 0.0055;
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+
+    // Whisper of breath air around the flute pitch
+    const breath = ctx.createBufferSource();
+    breath.buffer = this.engine.noiseBuffer;
+    breath.loop = true;
+    const breathFilter = ctx.createBiquadFilter();
+    breathFilter.type = 'bandpass';
+    breathFilter.frequency.value = freq * 1.5;
+    breathFilter.Q.value = 4.5;
+    const breathGain = ctx.createGain();
+    breathGain.gain.value = 0.025;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(0.055, now + 0.95);
+    env.gain.linearRampToValueAtTime(0.048, now + dur * 0.65);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    const panner = this.engine.createPanner((Math.random() - 0.5) * 0.7);
+    osc.connect(env);
+    breath.connect(breathFilter);
+    breathFilter.connect(breathGain);
+    breathGain.connect(env);
+    env.connect(panner);
+    panner.connect(this.engine.buses.music);
+
+    const wet = ctx.createGain();
+    wet.gain.value = 0.85;
+    panner.connect(wet);
+    wet.connect(this.engine.buses.musicReverb);
+
+    osc.start(now); lfo.start(now); breath.start(now, Math.random() * 2);
+    osc.stop(now + dur + 0.08);
+    lfo.stop(now + dur + 0.08);
+    breath.stop(now + dur + 0.08);
+  }
+
+  // Triggered when a cloud hatches into a sheep: plays a sparkling in-key chord bloom on the SFX bus
+  playHatchBloom(pan = 0) {
+    if (!this.engine || !this.engine.ready) return;
+    const chord = CHORDS[(this.chordIndex + CHORDS.length - 1) % CHORDS.length];
+    const base = chord.harp;
+    const picks = [base[2], base[4], base[5] + (Math.random() < 0.45 ? 12 : 0)];
+    picks.forEach((midi, idx) => {
+      this.playFeltNote(midi, 0.14 - idx * 0.022, 3.0, pan * 0.8 + (idx - 1) * 0.14, idx * 0.075, 'sfx');
+    });
+  }
+}

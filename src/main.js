@@ -15,6 +15,8 @@ import { Pipeline } from './post/pipeline.js';
 import { CameraRig } from './core/cameraRig.js';
 import { Pointer, groundHit } from './interaction/pointer.js';
 import { GyroParallax } from './interaction/gyro.js';
+import { createAudio } from './audio/index.js';
+import { createSoundToggle } from './ui/soundToggle.js';
 import { createTuner } from './ui/tuner.js';
 
 const canvas = document.getElementById('scene');
@@ -65,13 +67,51 @@ const grass = createGrass(U, QUALITY.grass);
 scene.add(grass);
 scene.add(createFlowers(U));
 
+const audio = createAudio();
+createSoundToggle(audio);
+
+const panTmp = new THREE.Vector3();
+function projectSpatial(x, y, z) {
+  panTmp.set(x, y, z);
+  const dist = camera.position.distanceTo(panTmp);
+  panTmp.project(camera);
+  const px = Number.isFinite(panTmp.x) ? panTmp.x * 0.85 : 0;
+  return { pan: Math.max(-0.85, Math.min(0.85, px)), dist };
+}
+function vecPan(v) {
+  return v ? projectSpatial(v.x, v.y, v.z).pan : 0;
+}
+function vecSpatial(v) {
+  return v ? projectSpatial(v.x, v.y, v.z) : { pan: 0, dist: 24 };
+}
+
 const noiseTex = createCloudNoise(renderer, 128);
-const flock = new Flock(U, noiseTex, QUALITY, camera);
+const flock = new Flock(U, noiseTex, QUALITY, camera, {
+  onHatchLand: (pos) => {
+    const { pan, dist } = vecSpatial(pos);
+    audio.onHatchLand(pan, dist);
+  },
+});
 scene.add(flock.group);
 
 const field = new CloudField({
-  onHatch: (piece) => { flock.hatchFrom(piece); },
-  onTear: () => { if (navigator.vibrate) { try { navigator.vibrate(12); } catch { /* ignore */ } } },
+  onGrab: (pos) => { audio.onGrab(vecPan(pos)); },
+  onStretch: (tension, pos, active) => { audio.onStretch(tension, vecPan(pos), active); },
+  onTear: (pos) => {
+    audio.onTear(vecPan(pos));
+    if (navigator.vibrate) { try { navigator.vibrate(12); } catch { /* ignore */ } }
+  },
+  onRelease: (pos) => { audio.onRelease(vecPan(pos)); },
+  onLand: (pos, impact) => {
+    const { pan, dist } = vecSpatial(pos);
+    audio.onLand(pan, impact, dist);
+  },
+  onHatch: (piece) => {
+    flock.hatchFrom(piece);
+    const { pan, dist } = vecSpatial(piece.p);
+    audio.onHatch(pan, dist);
+  },
+  onRegrow: (pos) => { audio.onRegrow(vecPan(pos)); },
 });
 const cloudRenderer = new CloudRenderer(U, noiseTex, QUALITY);
 const pipeline = new Pipeline(renderer, QUALITY);
@@ -137,6 +177,7 @@ function step(dt) {
   const ray = pointer.currentRay();
   field.update(dt, time, ray, groundHit);
   flock.update(dt, time);
+  audio.update(dt, time, flock.sheep, projectSpatial);
   field.pack(cloudRenderer.uniforms);
   shadows.render(renderer, [flock, field]);
   pipeline.render(scene, camera, cloudRenderer, time, params);
@@ -162,7 +203,7 @@ requestAnimationFrame(frame);
 
 // Debug / test hooks.
 window.__wool = {
-  THREE, camera, field, flock, params, U, pipeline, cloudRenderer, rig, gyro, shadows, renderer,
+  THREE, camera, field, flock, params, U, pipeline, cloudRenderer, rig, gyro, shadows, renderer, audio,
   hold() { manual = true; },
   resume() { manual = false; last = performance.now(); requestAnimationFrame(frame); },
   step,

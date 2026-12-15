@@ -55,8 +55,9 @@ function evalLegGait(phase, isFront) {
 }
 
 export class Flock {
-  constructor(sharedUniforms, noiseTex, quality, camera) {
+  constructor(sharedUniforms, noiseTex, quality, camera, { onHatchLand } = {}) {
     this.camera = camera;
+    this.onHatchLand = onHatchLand;
     this.sheep = [];
     this.flocks = [];
     this.shared = { ...sharedUniforms, uNoise: { value: noiseTex }, uFurLen: { value: 0.036 } };
@@ -455,6 +456,7 @@ export class Flock {
         if (!s.landedHatch) {
           s.landedHatch = true;
           s.squashV -= 2.2; // soft landing cushion, no shaking
+          this.onHatchLand?.(s.root.position);
         }
         s.hopV = 0;
       }
