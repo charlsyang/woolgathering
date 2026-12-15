@@ -1,6 +1,7 @@
 precision highp sampler3D;
 uniform sampler3D uNoise;
 uniform float uFade;
+uniform float uInflate;
 uniform float uNoiseSeed;
 in vec3 vN;
 in vec3 vW;
@@ -38,13 +39,15 @@ void main() {
 
   if (vWool > 0.5) {
     // Fleece: soft wrap light, warm scattering at the terminator, a glowing
-    // rim where the low sun grazes the fibres.
+    // rim where the low sun grazes the fibres. During inflation, curl creases
+    // soften and the fleece nudges gently toward the emerging cloud's tone.
     float shellAo = vShell > 0.0 ? mix(0.62, 1.05, vShell) : mix(0.42, 0.7, curl);
-    float wrap = clamp((ndl + 0.35) / 1.35, 0.0, 1.0);
+    shellAo = mix(shellAo, 0.86, uInflate * 0.65);
+    float wrap = clamp((ndl + mix(0.35, 0.52, uInflate)) / mix(1.35, 1.52, uInflate), 0.0, 1.0);
     float scatter = clamp(wrap - max(ndl, 0.0), 0.0, 1.0);
     float rim = pow(1.0 - nv, 3.0);
     float behind = pow(clamp(dot(-V, L), 0.0, 1.0), 2.0);
-    vec3 alb = vCol;
+    vec3 alb = mix(vCol, vec3(0.75, 0.68, 0.58), uInflate * 0.45);
     vec3 amb = mix(uGroundBounce * 1.1, uSkyAmbient * 1.1, N.y * 0.5 + 0.5);
     col = alb * (amb * ao * shellAo + uSunColor * sunVis * wrap * shellAo);
     col += alb * uSunColor * sunVis * scatter * vec3(0.32, 0.14, 0.05);

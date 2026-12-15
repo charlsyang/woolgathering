@@ -2,6 +2,7 @@ in vec3 aColor;
 in float aWool;
 in float aShell;
 uniform float uFurLen;
+uniform float uInflate;
 uniform vec3 uRoot;
 out vec3 vN;
 out vec3 vW;
@@ -12,7 +13,8 @@ out float vShell;
 out vec2 vLight;
 
 void main() {
-  vec3 p = position + normal * aShell * uFurLen;
+  float furScale = aWool > 0.5 ? (1.0 - 0.65 * smoothstep(0.35, 1.0, uInflate)) : 1.0;
+  vec3 p = position + normal * aShell * uFurLen * furScale;
   vec4 w = modelMatrix * vec4(p, 1.0);
   vW = w.xyz;
   vN = normalize(mat3(modelMatrix) * normal);

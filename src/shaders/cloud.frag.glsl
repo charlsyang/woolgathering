@@ -13,7 +13,7 @@ uniform vec4 uObjA[MAX_OBJ]; // centre xyz, bound radius
 uniform vec4 uObjB[MAX_OBJ]; // blob start, blob count, alpha, firmness
 uniform vec4 uObjC[MAX_OBJ]; // size, smooth k, noiseFreq, seed
 uniform vec4 uObjD[MAX_OBJ]; // base altitude, flatBase (0..1), cos heading, sin heading
-uniform vec4 uObjE[MAX_OBJ]; // looseness (0..1), densityMult, stretchX
+uniform vec4 uObjE[MAX_OBJ]; // looseness (0..1), densityMult, stretchX, blendAlpha
 uniform vec4 uObjN[MAX_OBJ]; // noise origin xyz, noise unit scale
 uniform vec4 uBlobs[MAX_BLOBS];
 uniform vec4 uNeckA;
@@ -220,6 +220,8 @@ void main() {
     float firm = uObjB[o].w;
     float alpha = uObjB[o].z;
     float loose = E.x;
+    float objBlend = E.w;
+    if (objBlend < 0.002) continue;
     float isFlat = uObjD[o].y;
     float chord = tf[k] - tn[k];
     if (chord <= 0.0) continue;
@@ -227,12 +229,25 @@ void main() {
     float ds = chord / float(objSteps);
     float t = tn[k] + ds * jitter;
     float ext = mix(mix(5.5, 0.52, loose * loose), 9.0, firm) / size;
-    vec3 albedo = mix(vec3(1.0), vec3(0.8, 0.74, 0.64), firm);
     float lightStep0 = size * mix(0.2, 0.03, firm);
     float baseY = uObjD[o].x;
 
+    // Match local meadow sun visibility & AO when condensed into wool (firm -> 1),
+    // then brighten smoothly to full sky light as it blooms into a cloud (firm -> 0).
+    float tSunVis = 1.0;
+    float tAo = 1.0;
+    if (firm > 0.001) {
+      vec2 tl = texture(uTerrainLight, terrainUV(uObjA[o].xz)).rg;
+      tSunVis = mix(1.0, tl.x, firm);
+      tAo = mix(1.0, 0.45 + 0.55 * tl.y, firm);
+    }
+
+    vec3 objCol = vec3(0.0);
+    float objT = 1.0;
+    float objDepthAcc = 0.0;
+
     for (int i = 0; i < 96; i++) {
-      if (i >= objSteps || T < 0.02) break;
+      if (i >= objSteps || objT < 0.02) break;
       vec3 p = ro + rd * t;
       float dens = density(o, p, true) * alpha;
       if (dens > 0.001) {
@@ -255,19 +270,28 @@ void main() {
           a *= 0.55; b *= 0.4; c *= 0.6;
         }
         float powder = 1.0 - exp(-dens * ext * size * 0.6);
-        sun *= mix(1.0, mix(0.55, 1.0, powder), 0.7 * (1.0 - loose * 0.7)) * mix(1.0, 0.6, firm);
+        sun *= mix(1.0, mix(0.55, 1.0, powder), 0.7 * (1.0 - loose * 0.7)) * mix(1.0, 0.36, firm) * tSunVis;
         float hRel = isFlat > 0.5 ? clamp((p.y - baseY) / (size * 3.0), 0.0, 1.0) : clamp((p.y - uObjA[o].y) / (size * 2.0) + 0.5, 0.0, 1.0);
-        vec3 amb = mix(uGroundBounce * 1.15 + vec3(0.14, 0.09, 0.19), uSkyAmbient * 1.25, hRel);
+        vec3 woolAlb = vec3(0.75, 0.68, 0.58) * mix(0.78, 1.0, hRel);
+        vec3 albedo = mix(vec3(1.0), woolAlb, firm);
+        vec3 cloudAmb = mix(uGroundBounce * 1.15 + vec3(0.14, 0.09, 0.19), uSkyAmbient * 1.25, hRel);
+        vec3 woolAmb = mix(uGroundBounce * 1.1, uSkyAmbient * 1.1, hRel) * tAo * 0.78;
+        vec3 amb = mix(cloudAmb, woolAmb, firm);
         vec3 S = albedo * (uSunColor * sun * mix(1.3, 0.62, loose) + amb);
         float sig = dens * ext;
         float Ts = exp(-sig * ds);
-        float Tprev = T;
-        col += T * S * (1.0 - Ts);
-        T *= Ts;
-        depthAcc += t * (Tprev - T);
+        float Tprev = objT;
+        objCol += objT * S * (1.0 - Ts);
+        objT *= Ts;
+        objDepthAcc += t * (Tprev - objT);
       }
       t += ds;
     }
+
+    float objA = (1.0 - objT) * objBlend;
+    col += T * objCol * objBlend;
+    depthAcc += T * objDepthAcc * objBlend;
+    T *= (1.0 - objA);
   }
 
   float a = 1.0 - T;

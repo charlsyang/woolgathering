@@ -12,8 +12,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const qY = new THREE.Quaternion(), qT = new THREE.Quaternion(), nTmp = new THREE.Vector3();
 const pTmp = new THREE.Vector3(), pDelta = new THREE.Vector3();
 const INFLATE_DURATION = 1.30;
-const HANDOFF_U = 0.15;
-const HANDOFF_SWELL = 1.0 + 1.15 * Math.pow(HANDOFF_U, 1.25);
+const BODY_HIDE_U = 0.34;
 
 // Expanded focus hillside: covers the sunlit sloping meadow (higher on the left)
 // between the foreground bank and the upper crest around z ≈ -54.
@@ -140,6 +139,7 @@ export class Flock {
         ...this.shared,
         uRoot: { value: new THREE.Vector3() },
         uFade: { value: 1 },
+        uInflate: { value: 0 },
         uNoiseSeed: { value: rnd() * 10 },
       },
       vertexShader: common + sheepVert,
@@ -729,13 +729,15 @@ export class Flock {
         return;
       }
 
-      // Solid body inflates smoothly on the same continuous power curve up to
-      // HANDOFF_U, then hands off 1:1 with continuous velocity to the cloud.
-      if (u < HANDOFF_U) {
-        bodyInflateScale = 1.0 + 1.15 * Math.pow(u, 1.25);
+      // Solid body swells gently while the wool-toned volumetric cloud smoothly
+      // blooms over it (u: 0.01..0.28), then hides cleanly once fully enveloped.
+      const cross = smooth(0.0, 0.30, u);
+      s.mat.uniforms.uInflate.value = cross;
+      if (u < BODY_HIDE_U) {
+        bodyInflateScale = 1.0 + 0.08 * cross;
         s.body.visible = true;
       } else {
-        bodyInflateScale = HANDOFF_SWELL;
+        bodyInflateScale = 1.08;
         s.body.visible = false;
       }
 
@@ -750,6 +752,7 @@ export class Flock {
       for (const leg of s.legs) leg.upper.visible = legInflateScale > 0.01;
     } else {
       s.inflateLift = 0;
+      s.mat.uniforms.uInflate.value = 0;
     }
 
     if (s.leaving) {
@@ -871,8 +874,8 @@ export class Flock {
 
   shadowCasters(out) {
     for (const s of this.sheep) {
-      if (s.inflate >= HANDOFF_U) continue;
-      const a = 0.75 * s.fade;
+      const cloudShare = s.inflate > 0 ? smooth(0.01, 0.28, s.inflate) : 0;
+      const a = 0.75 * s.fade * (1 - cloudShare);
       if (a <= 0.01) continue;
       out.push({ x: s.x, z: s.z, w: 0.62 * s.sc, len: 3.4 * s.sc, a, heading: s.heading });
     }

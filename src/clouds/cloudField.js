@@ -347,10 +347,11 @@ export class CloudField {
     pc.state = 'inflate';
     pc.shape = 1;
     pc.f = 1;
-    pc.alpha = 0;
+    pc.alpha = 1;
+    pc.blendAlpha = 0;
     pc.looseness = 0;
     pc.baseLooseness = 0.30;
-    pc.woolSwell = 1.107;
+    pc.woolSwell = 1.08;
     pc.heldSize = 1.16 * rr(0.96, 1.04);
     pc.jig = 0;
     pc.jigV = 0;
@@ -361,39 +362,29 @@ export class CloudField {
   syncSheepInflate(pc, cx, cy, cz, u, lift, inflating, dt = 0.016) {
     if (!pc) return;
     pc.p.set(cx, cy + lift, cz);
-    const handoffU = 0.15;
-    const handoffSwell = 1.0 + 1.15 * Math.pow(handoffU, 1.25);
-    if (u < handoffU) {
-      pc.alpha = 0;
-      pc.shape = 1;
-      pc.f = 1;
-      pc.looseness = 0;
-      pc.density = 1.0;
-      pc.woolSwell = handoffSwell;
-      pc.size = pc.size0 * handoffSwell;
-      this.layoutPiece(pc);
-      return;
-    }
 
-    // Single continuous monotonic curve (zero mid-motion stall):
-    // firmness stays crisp early (f^3 in shader) while swelling into a defined
-    // cloud, then fluidly blooms into a lighter, slightly translucent diffuse
-    // cloud right into the poof burst.
-    const v = clamp((u - handoffU) / (1 - handoffU), 0, 1);
+    // Smooth volumetric envelopment: the cloud fades in cleanly over the wool
+    // body via blendAlpha while staying wool-toned (high f), then gradually
+    // brightens and blooms into a fluffy white cloud before popping.
+    pc.blendAlpha = smooth(0.01, 0.28, u);
+    pc.woolSwell = 1.08 + 0.44 * Math.pow(u, 0.95);
 
-    pc.woolSwell = handoffSwell + 0.34 * Math.pow(v, 1.05);
-    pc.shape = clamp(1.0 - Math.pow(v, 1.25), 0, 1);
-    pc.f = clamp(1.0 - Math.pow(v, 1.65), 0, 1);
-    pc.looseness = 0.30 * Math.pow(v, 1.75);
-    pc.density = 1.0 - 0.38 * Math.pow(v, 1.5);
-    pc.alpha = 1.0 - 0.16 * Math.pow(v, 1.6);
+    const sv = smooth(0.12, 1.0, u);
+    const fv = smooth(0.10, 0.94, u);
+    const lv = smooth(0.18, 1.0, u);
 
-    const startSize = pc.size0 * handoffSwell;
+    pc.shape = clamp(1.0 - Math.pow(sv, 1.15), 0, 1);
+    pc.f = clamp(1.0 - Math.pow(fv, 1.35), 0, 1);
+    pc.looseness = 0.30 * Math.pow(lv, 1.4);
+    pc.density = 1.0 - 0.38 * Math.pow(lv, 1.3);
+    pc.alpha = 1.0 - 0.16 * Math.pow(smooth(0.25, 1.0, u), 1.4);
+
+    const startSize = pc.size0 * 1.08;
     const endSize = pc.heldSize * 1.16;
-    pc.size = startSize + (endSize - startSize) * Math.pow(v, 1.15);
+    pc.size = startSize + (endSize - startSize) * Math.pow(u, 1.15);
 
-    if (inflating && v > 0.72) {
-      const quiver = smooth(0.72, 1.0, v) * 6.5 * dt;
+    if (inflating && u > 0.75) {
+      const quiver = smooth(0.75, 1.0, u) * 6.5 * dt;
       for (const b of pc.blobs) {
         b.wobV.x += rr(-1, 1) * quiver;
         b.wobV.y += rr(-1, 1) * quiver;
@@ -822,7 +813,7 @@ export class CloudField {
     if (spd > 0.01) { ax = pc.v.x / spd; ay = pc.v.y / spd; az = pc.v.z / spd; }
     const sq = pc.squash;
     terrainNormal(pc.p.x, pc.p.z, tC);
-    tC.lerp(UP, 0.4).normalize();
+    tC.lerp(UP, 0.38).normalize();
     qTilt.setFromUnitVectors(UP, tC);
     const tiltAmt = smooth(0.5, 1.0, s);
     // Elastic deformation tensor along pc.tearAxis (volume-preserving stretch/squash)
@@ -918,14 +909,15 @@ export class CloudField {
       objB[o].set(start, b - start, cl.alpha, 0);
       objC[o].set(cl.unit, cl.unit * (0.95 + cl.looseness * 0.45), cl.noiseFreq, cl.seed);
       objD[o].set(cl.baseY, cl.flatBase, 0, 0);
-      objE[o].set(cl.looseness, cl.density, cl.stretchX, 0);
+      objE[o].set(cl.looseness, cl.density, cl.stretchX, 1.0);
       objN[o].set(cx, cy, cz, cl.unit);
       o++;
     }
     if (!neckActive) u.uNeckInfo.value.set(-1, 0, 0, 0);
     for (const pc of this.pieces) {
       if (o >= MAX_OBJ) break;
-      if (pc.alpha < 0.004) continue;
+      const blend = pc.blendAlpha ?? 1.0;
+      if (pc.alpha < 0.004 || blend < 0.004) continue;
       const start = b;
       let maxR = 0;
       for (const bl of pc.blobs) {
@@ -942,7 +934,7 @@ export class CloudField {
       const freq = pc.noiseFreq + (0.62 - pc.noiseFreq) * s;
       objC[o].set(pc.size, k, freq, pc.seed);
       objD[o].set(-1e4, 0, Math.cos(pc.heading), Math.sin(pc.heading));
-      objE[o].set(pc.looseness, pc.density, 1.0, 0);
+      objE[o].set(pc.looseness, pc.density, 1.0, blend);
       // Continuous noise frame: matches parent cloud exactly at t=0, then rides with pc.p
       const nScale = pc.noiseUnit0 * (pc.size / Math.max(pc.size0, 0.05));
       const nox = pc.p.x - pc.noiseOffset.x * (nScale / Math.max(pc.noiseUnit0, 0.05));
@@ -962,7 +954,8 @@ export class CloudField {
       const near = 1 - smooth(2, 22, hgt);
       if (near <= 0.01) continue;
       const wispFade = pc.state === 'dissolve' ? (1 - pc.looseness * 0.75) : 1;
-      const strength = near * (0.22 + 0.6 * pc.f) * pc.alpha * wispFade;
+      const blend = pc.blendAlpha ?? 1;
+      const strength = near * (0.22 + 0.6 * pc.f) * pc.alpha * blend * wispFade;
       if (strength <= 0.01) continue;
       out.push({ x: pc.p.x, z: pc.p.z, w: pc.size * (1 - pc.shape) * 1.45 + 0.62 * pc.scale * pc.shape, len: 3.4 * pc.scale, a: strength, heading: pc.heading });
     }
