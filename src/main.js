@@ -16,9 +16,8 @@ import { Pipeline } from './post/pipeline.js';
 import { CameraRig } from './core/cameraRig.js';
 import { Pointer, groundHit } from './interaction/pointer.js';
 import { GyroParallax } from './interaction/gyro.js';
-import { createAudio } from './audio/index.js';
+import { createAudio, MUSIC_TRACKS } from './audio/index.js';
 import { createSoundToggle } from './ui/soundToggle.js';
-import { createTuner } from './ui/tuner.js';
 
 const canvas = document.getElementById('scene');
 
@@ -58,6 +57,9 @@ const U = {
   uMeadowSat: { value: 1.01 },
   uMeadowWarmth: { value: 0.40 },
   uMeadowShadow: { value: 0.90 },
+  uMeadowColor: { value: new THREE.Vector3(0.147, 0.347, 0.039) },
+  uMeadowColorMix: { value: 0.0 },
+  uMeadowColorGain: { value: 1.0 },
 };
 
 // ---------- world ----------
@@ -237,23 +239,30 @@ resize();
 
 const params = { focus: CAMERA.focusDistance, aperture: CAMERA.aperture, maxCoc: CAMERA.maxCoc, exposure: 1.0 };
 const cloudU = cloudRenderer.uniforms;
-createTuner([
-  {
-    title: 'Meadow — Color',
-    controls: [
-      { key: 'meadowBright', label: 'Brightness', min: 0.35, max: 1.4, step: 0.01, get: () => U.uMeadowBright.value, set: (v) => { U.uMeadowBright.value = v; } },
-      { key: 'meadowSat', label: 'Saturation', min: 0.35, max: 1.4, step: 0.01, get: () => U.uMeadowSat.value, set: (v) => { U.uMeadowSat.value = v; } },
-      { key: 'meadowWarmth', label: 'Warmth / Hue', min: -0.5, max: 0.6, step: 0.01, get: () => U.uMeadowWarmth.value, set: (v) => { U.uMeadowWarmth.value = v; } },
-      { key: 'meadowShadow', label: 'Shadow Depth', min: 0.1, max: 1.0, step: 0.01, get: () => U.uMeadowShadow.value, set: (v) => { U.uMeadowShadow.value = v; } },
-    ],
-  },
-  {
-    title: 'Clouds',
-    controls: [
-      { key: 'veilOpacity', label: 'Misty Veils', min: 0.0, max: 2.0, step: 0.02, get: () => cloudU.uVeilOpacity.value, set: (v) => { cloudU.uVeilOpacity.value = v; } },
-    ],
-  },
-]);
+if (import.meta.env.DEV) {
+  const headTmp = new THREE.Vector3();
+  const ndcTmp = new THREE.Vector3();
+  const triggerTestHeartBurst = () => {
+    let best = null, bestDist = 1e9;
+    for (const s of flock.sheep) {
+      if (s.flock.far || s.leaving || s.popped) continue;
+      flock.sheepCenter(s, ndcTmp);
+      const dist = camera.position.distanceTo(ndcTmp);
+      ndcTmp.project(camera);
+      if (Math.abs(ndcTmp.x) < 0.55 && Math.abs(ndcTmp.y) < 0.55 && dist < bestDist) {
+        bestDist = dist;
+        best = s;
+      }
+    }
+    if (!best) return;
+    best.root.updateMatrixWorld(true);
+    best.headPivot.getWorldPosition(headTmp);
+    petHearts.spawnBurst(headTmp, best.sc);
+  };
+  import('./ui/tuner.js').then(({ createTuner }) => {
+    createTuner({ U, cloudU, audio, musicTracks: MUSIC_TRACKS, petHearts, onTestHeartBurst: triggerTestHeartBurst });
+  });
+}
 let time = 0;
 function step(dt) {
   time += dt;

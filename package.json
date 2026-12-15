@@ -13,6 +13,7 @@
     "three": "^0.171.0"
   },
   "devDependencies": {
+    "dialkit": "^3.0.0",
     "vite": "^6.0.0"
   }
 }

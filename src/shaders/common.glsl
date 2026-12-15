@@ -13,6 +13,9 @@ uniform float uMeadowBright;
 uniform float uMeadowSat;
 uniform float uMeadowWarmth;
 uniform float uMeadowShadow;
+uniform vec3 uMeadowColor;
+uniform float uMeadowColorMix;
+uniform float uMeadowColorGain;
 
 #define PI 3.14159265
 
@@ -98,6 +101,13 @@ vec3 gradeMeadow(vec3 alb) {
   // Warmth shifts smoothly between cool deep emerald (-) and warm golden-olive (+)
   vec3 warmTint = vec3(1.0 + uMeadowWarmth * 0.42, 1.0 + uMeadowWarmth * 0.08, 1.0 - uMeadowWarmth * 0.45);
   c *= max(warmTint, vec3(0.25)) * uMeadowBright;
+  if (uMeadowColorMix > 0.001) {
+    float cLuma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float pLuma = max(dot(uMeadowColor, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+    vec3 recolored = (uMeadowColor / pLuma) * cLuma;
+    c = mix(c, recolored * 0.92 + c * 0.08, uMeadowColorMix);
+  }
+  c *= uMeadowColorGain;
   return max(c, vec3(0.0));
 }
 
