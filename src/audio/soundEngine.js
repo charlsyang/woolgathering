@@ -51,12 +51,43 @@ function createMeadowImpulse(ctx, seconds = 2.6) {
   return impulse;
 }
 
+// Minimal 1-sample silent WAV used as a fallback on iOS < 17 (which lacks
+// navigator.audioSession) to switch the hardware audio session to Playback so
+// Web Audio remains audible even when the physical silent switch is on.
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+let iosSessionPrimed = false;
+
+function activatePlaybackAudioSession() {
+  if (typeof navigator !== 'undefined' && 'audioSession' in navigator) {
+    try {
+      if (navigator.audioSession.type !== 'playback') {
+        navigator.audioSession.type = 'playback';
+      }
+      iosSessionPrimed = true;
+      return;
+    } catch { /* ignore */ }
+  }
+  if (iosSessionPrimed || typeof Audio === 'undefined') return;
+  iosSessionPrimed = true;
+  try {
+    const el = new Audio(SILENT_WAV_DATA_URI);
+    el.playsInline = true;
+    el.setAttribute('playsinline', '');
+    el.play().catch(() => { iosSessionPrimed = false; });
+  } catch {
+    iosSessionPrimed = false;
+  }
+}
+
 export class SoundEngine {
   constructor() {
     this.ctx = null;
     this.ready = false;
     this.muted = false;
     this.started = false;
+    this._needsGainRamp = true;
     this.volumes = {
       master: 0.78,
       music: 0.12,
@@ -100,41 +131,79 @@ export class SoundEngine {
     return this.ready && this.ctx?.state === 'running';
   }
 
-  async unlock() {
+  _kickSilentBuffer() {
+    if (!this.ctx) return;
+    try {
+      const buf = this.ctx.createBuffer(1, 1, 22050);
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.ctx.destination);
+      src.start(0);
+    } catch { /* ignore */ }
+  }
+
+  _onContextRunning() {
+    if (!this.started) {
+      this.started = true;
+      this._needsGainRamp = false;
+      this.applyMasterGain(0.65);
+    } else if (this._needsGainRamp && !this.muted) {
+      this._needsGainRamp = false;
+      this.applyMasterGain(0.25);
+    }
+    for (const mod of this.modules) mod.onResume?.();
+  }
+
+  unlock() {
+    // Must stay synchronous up through AudioContext creation, silent-buffer
+    // kick, and ctx.resume() so iOS Safari honors the user gesture activation.
+    activatePlaybackAudioSession();
+
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return false;
+      if (!AudioCtx) return Promise.resolve(false);
       this.ctx = new AudioCtx();
       this.buildGraph();
       this.ready = true;
       this.ctx.addEventListener?.('statechange', () => {
-        if (this.ctx.state === 'running' && !this.started) {
-          this.started = true;
-          this.applyMasterGain(0.65);
-          for (const mod of this.modules) mod.onResume?.();
+        if (this.ctx.state === 'running') {
+          this._onContextRunning();
+        } else {
+          this._needsGainRamp = true;
         }
         this.emitState();
       });
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && this.started && !this.muted && this.ctx && this.ctx.state !== 'running') {
+          this.ctx.resume().catch(() => { /* waits for next tap if blocked */ });
+        }
+      });
       for (const mod of this.modules) mod.init(this);
     }
-    if (this.ctx.state === 'suspended') {
-      try {
-        await this.ctx.resume();
-      } catch {
+
+    this._kickSilentBuffer();
+
+    // Handle both 'suspended' and iOS Safari's 'interrupted' state.
+    const needsResume = this.ctx.state !== 'running';
+    const resumePromise = needsResume ? this.ctx.resume() : null;
+
+    if (this.ctx.state === 'running') {
+      this._onContextRunning();
+      this.emitState();
+      return Promise.resolve(true);
+    }
+
+    return resumePromise
+      .then(() => {
+        const running = this.ctx.state === 'running';
+        if (running) this._onContextRunning();
+        this.emitState();
+        return running;
+      })
+      .catch(() => {
         this.emitState();
         return false;
-      }
-    }
-    const running = this.ctx.state === 'running';
-    if (running) {
-      if (!this.started) {
-        this.started = true;
-        this.applyMasterGain(0.65);
-      }
-      for (const mod of this.modules) mod.onResume?.();
-    }
-    this.emitState();
-    return running;
+      });
   }
 
   buildGraph() {
@@ -258,7 +327,10 @@ export class SoundEngine {
       const res = await fetch(url);
       if (!res.ok) return null;
       const arr = await res.arrayBuffer();
-      return await this.ctx.decodeAudioData(arr);
+      return await new Promise((resolve, reject) => {
+        const p = this.ctx.decodeAudioData(arr, resolve, reject);
+        if (p && typeof p.then === 'function') p.then(resolve, reject);
+      });
     } catch {
       return null;
     }

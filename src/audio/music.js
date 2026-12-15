@@ -36,8 +36,10 @@ export class PastoralMusic {
     this.phraseTimer = 4.2;
     this.fluteTimer = 11.0;
     this.trackId = 'flute';
-    this.mediaTracks = new Map();
-    this.activeMediaId = null;
+    this.buffers = new Map();
+    this.loading = new Map();
+    this.activeTrack = null;
+    this.fallbackToProcedural = false;
   }
 
   init(engine) {
@@ -46,14 +48,15 @@ export class PastoralMusic {
   }
 
   onResume() {
-    if (!this.activeMediaId) return;
-    const entry = this.mediaTracks.get(this.activeMediaId);
-    if (!entry) return;
-    const curr = entry.decks[entry.activeDeck];
-    if (curr.el.paused) curr.el.play().catch(() => { /* ignore */ });
-    if (entry.crossfading) {
-      const next = entry.decks[1 - entry.activeDeck];
-      if (next.el.paused) next.el.play().catch(() => { /* ignore */ });
+    if (this.trackId === 'procedural' || this.fallbackToProcedural) return;
+    const track = MUSIC_TRACKS.find((t) => t.id === this.trackId);
+    if (!track?.url) return;
+    if (this.activeTrack && this.activeTrack.id === track.id) return;
+    const buffer = this.buffers.get(track.id);
+    if (buffer) {
+      this.startBufferTrack(track, buffer, 0.55);
+    } else if (!this.loading.has(track.id)) {
+      this.loadTrackBuffer(track);
     }
   }
 
@@ -61,82 +64,124 @@ export class PastoralMusic {
     return this.trackId;
   }
 
-  getOrCreateMediaTrack(track) {
-    if (this.mediaTracks.has(track.id)) return this.mediaTracks.get(track.id);
+  stopActiveTrack(fadeSec = 0.25) {
+    const prev = this.activeTrack;
+    if (!prev) return;
+    this.activeTrack = null;
+
+    const ctx = this.engine?.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    prev.masterGain.gain.cancelScheduledValues(now);
+    prev.masterGain.gain.setTargetAtTime(0, now, Math.max(0.04, fadeSec * 0.35));
+
+    const cleanupMs = Math.round(fadeSec * 1000) + 350;
+    setTimeout(() => {
+      for (const voice of [prev.curr, prev.next]) {
+        if (!voice) continue;
+        try { voice.source.stop(); } catch { /* already stopped */ }
+        try { voice.source.disconnect(); } catch { /* ignore */ }
+        try { voice.gain.disconnect(); } catch { /* ignore */ }
+      }
+      try { prev.masterGain.disconnect(); } catch { /* ignore */ }
+    }, cleanupMs);
+  }
+
+  createVoice(buffer, track, masterGain, initialGain = 1) {
     const ctx = this.engine.ctx;
+    const now = ctx.currentTime;
+    const startOffset = Math.min(track.headTrim || 0, Math.max(0, buffer.duration - 2));
+    const endOffset = Math.max(startOffset + 2, buffer.duration - (track.tailTrim || 0));
+    const playable = endOffset - startOffset;
+    const xfade = Math.min(track.crossfade || 4, playable * 0.35);
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(initialGain, now);
+    source.connect(gain);
+    gain.connect(masterGain);
+
+    // Slight tail margin so the equal-power fade finishes cleanly before EOF
+    source.start(now, startOffset, playable + 0.25);
+
+    return { source, gain, startedAt: now, playable, xfade };
+  }
+
+  startBufferTrack(track, buffer, fadeInTau = 0.55) {
+    if (!this.engine?.ready) return;
+    this.stopActiveTrack(0.35);
+
+    const ctx = this.engine.ctx;
+    const now = ctx.currentTime;
     const masterGain = ctx.createGain();
-    masterGain.gain.value = 0;
+    masterGain.gain.setValueAtTime(0.0001, now);
     masterGain.connect(this.engine.buses.music);
 
-    const makeDeck = () => {
-      const el = new Audio(track.url);
-      el.loop = false;
-      el.preload = 'auto';
-      el.crossOrigin = 'anonymous';
-      const source = ctx.createMediaElementSource(el);
-      const gain = ctx.createGain();
-      gain.gain.value = 0;
-      source.connect(gain);
-      gain.connect(masterGain);
-      return { el, source, gain };
-    };
+    const curr = this.createVoice(buffer, track, masterGain, 1);
+    masterGain.gain.setTargetAtTime(0.88, now, fadeInTau);
 
-    const entry = {
+    this.activeTrack = {
       id: track.id,
       track,
+      buffer,
       masterGain,
-      decks: [makeDeck(), makeDeck()],
-      activeDeck: 0,
+      curr,
+      next: null,
       crossfading: false,
-      fadeT: 0,
     };
-    this.mediaTracks.set(track.id, entry);
-    return entry;
+  }
+
+  loadTrackBuffer(track) {
+    if (!this.engine?.ctx || !track?.url) return Promise.resolve(null);
+    if (this.buffers.has(track.id)) return Promise.resolve(this.buffers.get(track.id));
+    if (this.loading.has(track.id)) return this.loading.get(track.id);
+
+    const p = this.engine.loadSample(track.url).then((buffer) => {
+      this.loading.delete(track.id);
+      if (!buffer) {
+        if (this.trackId === track.id) {
+          this.fallbackToProcedural = true;
+          this.chordTimer = 0.1;
+          this.arpTimer = 0.9;
+        }
+        return null;
+      }
+      this.buffers.set(track.id, buffer);
+      // Only start if this track is still selected; fade in gently over ambient wind
+      if (this.trackId === track.id && this.engine?.ready) {
+        this.fallbackToProcedural = false;
+        this.startBufferTrack(track, buffer, 0.75);
+      }
+      return buffer;
+    });
+
+    this.loading.set(track.id, p);
+    return p;
   }
 
   setTrack(trackId) {
     const track = MUSIC_TRACKS.find((t) => t.id === trackId) || MUSIC_TRACKS[0];
     this.trackId = track.id;
+    this.fallbackToProcedural = false;
     if (!this.engine?.ready) return;
 
-    const now = this.engine.ctx.currentTime;
-    // Fade out any currently playing audio file track
-    if (this.activeMediaId && this.activeMediaId !== track.id) {
-      const prev = this.mediaTracks.get(this.activeMediaId);
-      if (prev) {
-        prev.masterGain.gain.cancelScheduledValues(now);
-        prev.masterGain.gain.setTargetAtTime(0, now, 0.18);
-        setTimeout(() => {
-          if (this.activeMediaId !== prev.id) {
-            for (const d of prev.decks) d.el.pause();
-            prev.crossfading = false;
-            prev.fadeT = 0;
-          }
-        }, 700);
-      }
-      this.activeMediaId = null;
+    if (this.activeTrack && this.activeTrack.id !== track.id) {
+      this.stopActiveTrack(0.35);
     }
 
     if (track.url) {
-      const entry = this.getOrCreateMediaTrack(track);
-      this.activeMediaId = track.id;
-      const curr = entry.decks[entry.activeDeck];
-      const other = entry.decks[1 - entry.activeDeck];
-      other.el.pause();
-      other.gain.gain.cancelScheduledValues(now);
-      other.gain.gain.setValueAtTime(0, now);
-      entry.crossfading = false;
-      entry.fadeT = 0;
-
-      if (curr.el.ended || curr.el.currentTime < track.headTrim) {
-        try { curr.el.currentTime = track.headTrim; } catch { /* metadata pending */ }
+      const cached = this.buffers.get(track.id);
+      if (cached) {
+        if (!this.activeTrack || this.activeTrack.id !== track.id) {
+          this.startBufferTrack(track, cached, 0.45);
+        }
+      } else {
+        // Non-blocking background fetch + decode: ambience & SFX play right away
+        // and music fades in smoothly as soon as this buffer is ready.
+        this.loadTrackBuffer(track);
       }
-      curr.gain.gain.cancelScheduledValues(now);
-      curr.gain.gain.setValueAtTime(1, now);
-      curr.el.play().catch(() => { /* waits for user gesture if needed */ });
-
-      entry.masterGain.gain.cancelScheduledValues(now);
-      entry.masterGain.gain.setTargetAtTime(0.88, now, 0.25);
     } else {
       // Reset timers so procedural music blooms softly right away
       this.chordTimer = 0.1;
@@ -144,63 +189,42 @@ export class PastoralMusic {
     }
   }
 
-  updateExternalCrossfade(dt) {
-    if (!this.activeMediaId) return;
-    const entry = this.mediaTracks.get(this.activeMediaId);
-    if (!entry) return;
-    const { track, decks } = entry;
-    const curr = decks[entry.activeDeck];
-    const next = decks[1 - entry.activeDeck];
+  updateExternalCrossfade() {
+    const entry = this.activeTrack;
+    if (!entry || !this.engine?.ctx) return;
+
     const now = this.engine.ctx.currentTime;
+    const { track, buffer, masterGain, curr } = entry;
+    const elapsed = now - curr.startedAt;
+    const triggerAt = curr.playable - curr.xfade;
 
-    // Recover seamlessly if tab was backgrounded and audio reached the very end
-    if (curr.el.ended) {
-      curr.el.currentTime = track.headTrim;
-      curr.gain.gain.setValueAtTime(0, now);
-      curr.gain.gain.setTargetAtTime(1, now, 0.4);
-      curr.el.play().catch(() => { /* ignore */ });
-      entry.crossfading = false;
-      entry.fadeT = 0;
-      return;
-    }
-
-    const dur = curr.el.duration;
-    if (!Number.isFinite(dur) || dur <= track.crossfade + track.tailTrim + 2 || curr.el.paused) return;
-
-    const triggerAt = dur - track.tailTrim - track.crossfade;
-    if (!entry.crossfading && curr.el.currentTime >= triggerAt) {
+    if (!entry.crossfading && elapsed >= triggerAt) {
       entry.crossfading = true;
-      entry.fadeT = 0;
-      try { next.el.currentTime = track.headTrim; } catch { /* ignore */ }
-      next.gain.gain.cancelScheduledValues(now);
-      next.gain.gain.setValueAtTime(0, now);
-      next.el.play().catch(() => { /* ignore */ });
+      entry.next = this.createVoice(buffer, track, masterGain, 0);
     }
 
-    if (entry.crossfading) {
-      entry.fadeT += dt;
-      const u = Math.min(1, entry.fadeT / track.crossfade);
+    if (entry.crossfading && entry.next) {
+      const u = Math.max(0, Math.min(1, (elapsed - triggerAt) / Math.max(0.1, curr.xfade)));
       // Equal-power crossfade so energy stays warm and level across the loop seam
       const outGain = Math.cos(u * Math.PI * 0.5);
       const inGain = Math.sin(u * Math.PI * 0.5);
       curr.gain.gain.setTargetAtTime(outGain, now, 0.04);
-      next.gain.gain.setTargetAtTime(inGain, now, 0.04);
+      entry.next.gain.gain.setTargetAtTime(inGain, now, 0.04);
 
       if (u >= 1) {
-        curr.el.pause();
-        try { curr.el.currentTime = track.headTrim; } catch { /* ignore */ }
-        curr.gain.gain.cancelScheduledValues(now);
-        curr.gain.gain.setValueAtTime(0, now);
-        next.gain.gain.setTargetAtTime(1, now, 0.04);
-        entry.activeDeck = 1 - entry.activeDeck;
+        try { curr.source.stop(); } catch { /* already stopped */ }
+        try { curr.source.disconnect(); } catch { /* ignore */ }
+        try { curr.gain.disconnect(); } catch { /* ignore */ }
+        entry.next.gain.gain.setTargetAtTime(1, now, 0.04);
+        entry.curr = entry.next;
+        entry.next = null;
         entry.crossfading = false;
-        entry.fadeT = 0;
       }
     }
   }
 
   get usingExternal() {
-    return this.trackId !== 'procedural';
+    return this.trackId !== 'procedural' && !this.fallbackToProcedural;
   }
 
   getCurrentChord() {
@@ -221,7 +245,7 @@ export class PastoralMusic {
     }
 
     if (this.usingExternal) {
-      this.updateExternalCrossfade(dt);
+      this.updateExternalCrossfade();
       return;
     }
 

@@ -22,7 +22,11 @@ export function createAudio() {
     engine.unlock();
   };
 
-  window.addEventListener('pointerdown', unlockOnGesture, { capture: true, passive: true });
+  // Listen across touch/pointer/click so iOS Safari (which often requires
+  // touchend or click rather than pointerdown) unlocks on the first gesture.
+  for (const evt of ['pointerdown', 'touchstart', 'touchend', 'click']) {
+    window.addEventListener(evt, unlockOnGesture, { capture: true, passive: true });
+  }
   window.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'm' || e.key === 'M') {
@@ -32,18 +36,19 @@ export function createAudio() {
     unlockOnGesture();
   });
 
-  // Attempt to start immediately on page load; if the browser blocks autoplay,
-  // it stays suspended and unlocks seamlessly on the first gesture.
-  engine.unlock();
+  // Don't pre-create a suspended AudioContext on page load: iOS Safari can
+  // stall contexts created outside a user gesture, and delaying init avoids
+  // downloading audio before the user interacts.
 
-  async function toggleMute() {
+  function toggleMute() {
     if (!engine.isRunning()) {
       userExplicitlyMuted = false;
-      await engine.unlock();
-      return;
+      engine.muted = false;
+      return engine.unlock();
     }
-    await engine.toggleMute();
+    const p = engine.toggleMute();
     userExplicitlyMuted = engine.muted;
+    return p;
   }
 
   return {
