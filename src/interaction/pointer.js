@@ -20,7 +20,7 @@ export function groundHit(o, d) {
 
 // Pointer handling: grab clouds, steer parallax, report hover.
 export class Pointer {
-  constructor(canvas, camera, { onDown, onUp, onMove }) {
+  constructor(canvas, camera, { onDown, onUp, onMove, onLeave }) {
     this.canvas = canvas;
     this.camera = camera;
     this.ndc = new THREE.Vector2();
@@ -29,6 +29,7 @@ export class Pointer {
     this.onDown = onDown;
     this.onUp = onUp;
     this.onMove = onMove;
+    this.onLeave = onLeave;
 
     canvas.addEventListener('pointerdown', (e) => {
       if (this.activeId !== null) return;
@@ -42,7 +43,11 @@ export class Pointer {
     });
     canvas.addEventListener('pointermove', (e) => {
       this.set(e);
-      this.onMove?.(this.ndc, this.activeId !== null, e.pointerType);
+      this.onMove?.(this.ndc, this.activeId !== null, e.pointerType, e);
+    });
+    canvas.addEventListener('pointerleave', () => {
+      if (this.activeId === null) canvas.style.cursor = '';
+      this.onLeave?.();
     });
     const release = (e) => {
       if (e.pointerId !== this.activeId) return;

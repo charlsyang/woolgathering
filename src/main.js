@@ -11,6 +11,7 @@ import { createCloudNoise } from './clouds/cloudNoise.js';
 import { CloudField } from './clouds/cloudField.js';
 import { CloudRenderer } from './clouds/cloudRenderer.js';
 import { Flock } from './sheep/flock.js';
+import { PetHearts } from './sheep/petHearts.js';
 import { Pipeline } from './post/pipeline.js';
 import { CameraRig } from './core/cameraRig.js';
 import { Pointer, groundHit } from './interaction/pointer.js';
@@ -86,6 +87,8 @@ function vecSpatial(v) {
 }
 
 const noiseTex = createCloudNoise(renderer, 128);
+const petHearts = new PetHearts(U, camera);
+scene.add(petHearts.mesh);
 const sheepCenterTmp = new THREE.Vector3();
 let activeMode = null;
 const pressStartNdc = new THREE.Vector2();
@@ -129,6 +132,17 @@ const flock = new Flock(U, noiseTex, QUALITY, camera, {
       activeMode = null;
       pointer?.releaseActive();
     }
+  },
+  onSheepPetBleat: (s) => {
+    const { pan, dist } = vecSpatial(s.root.position);
+    audio.onSheepPetBleat(pan, dist);
+  },
+  onSheepPetRub: (s, intensity) => {
+    const { pan, dist } = vecSpatial(s.root.position);
+    audio.onSheepPetRub(pan, dist, intensity);
+  },
+  onSheepPetHeart: (pos, s) => {
+    petHearts.spawnBurst(pos, s?.sc ?? 1.25);
   },
 });
 scene.add(flock.group);
@@ -183,7 +197,7 @@ pointer = new Pointer(canvas, camera, {
     else if (activeMode === 'sheep') flock.endPress();
     activeMode = null;
   },
-  onMove: (ndc, active, type) => {
+  onMove: (ndc, active, type, e) => {
     if (type !== 'touch') {
       if (type === 'mouse' && gyro.listening) gyro.stop();
       rig.pointer(ndc.x, ndc.y);
@@ -196,9 +210,13 @@ pointer = new Pointer(canvas, camera, {
       }
     } else if (!active && type === 'mouse') {
       const ray = pointer.currentRay();
-      if (flock.pick(ray) || field.pick(ray)) canvas.style.cursor = 'grab';
+      const petTarget = !IS_COARSE && e ? flock.hoverPet(ray, e.clientX, e.clientY) : flock.pick(ray)?.sheep;
+      if (petTarget || field.pick(ray)) canvas.style.cursor = 'grab';
       else canvas.style.cursor = '';
     }
+  },
+  onLeave: () => {
+    flock.clearHover();
   },
 });
 
@@ -245,6 +263,7 @@ function step(dt) {
   const ray = pointer.currentRay();
   field.update(dt, time, ray, groundHit);
   flock.update(dt, time);
+  petHearts.update(dt);
   audio.update(dt, time, flock.sheep, projectSpatial);
   field.pack(cloudRenderer.uniforms);
   shadows.render(renderer, [flock, field]);
@@ -271,7 +290,7 @@ requestAnimationFrame(frame);
 
 // Debug / test hooks.
 window.__wool = {
-  THREE, camera, field, flock, params, U, pipeline, cloudRenderer, rig, gyro, shadows, renderer, audio,
+  THREE, camera, field, flock, petHearts, params, U, pipeline, cloudRenderer, rig, gyro, shadows, renderer, audio,
   hold() { manual = true; },
   resume() { manual = false; last = performance.now(); requestAnimationFrame(frame); },
   step,

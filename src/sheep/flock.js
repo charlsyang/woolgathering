@@ -67,6 +67,9 @@ export class Flock {
     onSheepCancel,
     onSheepDeflated,
     onSheepPop,
+    onSheepPetBleat,
+    onSheepPetRub,
+    onSheepPetHeart,
   } = {}) {
     this.camera = camera;
     this.onHatchLand = onHatchLand;
@@ -75,7 +78,11 @@ export class Flock {
     this.onSheepCancel = onSheepCancel;
     this.onSheepDeflated = onSheepDeflated;
     this.onSheepPop = onSheepPop;
+    this.onSheepPetBleat = onSheepPetBleat;
+    this.onSheepPetRub = onSheepPetRub;
+    this.onSheepPetHeart = onSheepPetHeart;
     this.pressed = null;
+    this.hover = { sheep: null, x: 0, y: 0, dirX: 0, dirY: 0, strokeLen: 0, turnAcc: 0, lastTime: 0, hasPos: false };
     this.sheep = [];
     this.flocks = [];
     this.shared = { ...sharedUniforms, uNoise: { value: noiseTex }, uFurLen: { value: 0.036 } };
@@ -209,6 +216,12 @@ export class Flock {
       inflateLift: 0,
       cloudPiece: null,
       popped: false,
+      petEnergy: 0,
+      pet: 0,
+      petBleatCd: 0,
+      petBurstCd: 0,
+      petBurstFired: false,
+      petRubSfxCd: 0,
     };
     mat.uniforms.uFade.value = s.fade;
     this.sheep.push(s);
@@ -276,14 +289,125 @@ export class Flock {
 
   beginPress(s) {
     if (!s || s.flock.far || s.leaving || s.popped || s.state === 'hatch') return false;
+    this.clearHover();
     if (this.pressed && this.pressed !== s) this.endPress();
     this.pressed = s;
     s.state = 'inflating';
     s.speed = 0;
     s.turnVel = 0;
+    s.petEnergy = 0;
+    s.pet = 0;
     s.squashV -= 0.7;
     this.onSheepPress?.(s);
     return true;
+  }
+
+  clearHover() {
+    this.hover.sheep = null;
+    this.hover.hasPos = false;
+    this.hover.dirX = 0;
+    this.hover.dirY = 0;
+    this.hover.strokeLen = 0;
+    this.hover.turnAcc = 0;
+    this.hover.lastTime = 0;
+  }
+
+  hoverPet(ray, clientX, clientY, nowMs = performance.now()) {
+    const hit = this.pick(ray);
+    let target = hit ? hit.sheep : null;
+    const prev = this.hover.sheep;
+    if (!target && prev && !prev.popped && !prev.leaving && prev.state !== 'inflating' && prev.state !== 'deflating') {
+      if (prev.pet > 0.30 && this.isRayNearSheep(ray, prev, 1.22)) {
+        target = prev;
+      }
+    }
+    if (!target || target.state === 'inflating' || target.state === 'deflating') {
+      this.clearHover();
+      return null;
+    }
+
+    if (target !== prev || !this.hover.hasPos) {
+      this.hover.sheep = target;
+      this.hover.x = clientX;
+      this.hover.y = clientY;
+      this.hover.dirX = 0;
+      this.hover.dirY = 0;
+      this.hover.strokeLen = 0;
+      this.hover.turnAcc = 0;
+      this.hover.lastTime = nowMs;
+      this.hover.hasPos = true;
+      return target;
+    }
+
+    const dx = clientX - this.hover.x;
+    const dy = clientY - this.hover.y;
+    const dist = Math.hypot(dx, dy);
+    const dtMs = Math.max(4, nowMs - (this.hover.lastTime || nowMs));
+    this.hover.x = clientX;
+    this.hover.y = clientY;
+    this.hover.lastTime = nowMs;
+
+    // Ignore rapid screen-wide cursor flicks/whips so casual fast mouse motion never triggers petting
+    const speed = dist / dtMs; // px per ms
+    if (dist > 60 || speed > 1.8) {
+      this.hover.dirX = 0;
+      this.hover.dirY = 0;
+      this.hover.strokeLen = 0;
+      this.hover.turnAcc = 0;
+      return target;
+    }
+
+    if (dist >= 1.5) {
+      const ux = dx / dist;
+      const uy = dy / dist;
+      let rubbed = false;
+
+      if (this.hover.strokeLen === 0 && this.hover.dirX === 0 && this.hover.dirY === 0) {
+        this.hover.dirX = ux;
+        this.hover.dirY = uy;
+        this.hover.strokeLen = dist;
+      } else {
+        const dot = ux * this.hover.dirX + uy * this.hover.dirY;
+        if (dot < -0.25 && this.hover.strokeLen >= 10 && this.hover.strokeLen <= 115) {
+          // Deliberate gentle back-and-forth petting stroke reversal (~3-4 strokes needed)
+          target.petEnergy = Math.min(1.85, target.petEnergy + 0.40);
+          this.hover.dirX = ux;
+          this.hover.dirY = uy;
+          this.hover.strokeLen = dist;
+          this.hover.turnAcc = 0;
+          rubbed = true;
+        } else {
+          // Track gentle circular / curved rubbing strokes on the fleece
+          const angle = Math.acos(clamp(dot, -1, 1));
+          this.hover.turnAcc += angle;
+          this.hover.strokeLen += dist;
+          this.hover.dirX = this.hover.dirX * 0.65 + ux * 0.35;
+          this.hover.dirY = this.hover.dirY * 0.65 + uy * 0.35;
+          const dl = Math.hypot(this.hover.dirX, this.hover.dirY) || 1;
+          this.hover.dirX /= dl;
+          this.hover.dirY /= dl;
+          if (this.hover.turnAcc >= 2.8 && this.hover.strokeLen >= 30 && this.hover.strokeLen <= 150) {
+            target.petEnergy = Math.min(1.85, target.petEnergy + 0.38);
+            this.hover.turnAcc = 0;
+            this.hover.strokeLen = 0;
+            rubbed = true;
+          }
+        }
+      }
+
+      if (target.pet > 0.30) {
+        target.petEnergy = Math.min(1.85, target.petEnergy + Math.min(0.14, dist * 0.006));
+      }
+
+      if ((rubbed && target.pet > 0.12) || (target.pet > 0.30 && dist > 8)) {
+        if (target.petRubSfxCd <= 0) {
+          target.petRubSfxCd = rr(0.22, 0.34);
+          this.onSheepPetRub?.(target, clamp(dist / 36, 0.25, 0.9));
+        }
+      }
+    }
+
+    return target;
   }
 
   endPress() {
@@ -372,6 +496,10 @@ export class Flock {
   think(s, dt, time) {
     s.age += dt;
     s.timer -= dt;
+    if (s.petBleatCd > 0) s.petBleatCd = Math.max(0, s.petBleatCd - dt);
+    if (s.petBurstCd > 0) s.petBurstCd = Math.max(0, s.petBurstCd - dt);
+    if (s.petRubSfxCd > 0) s.petRubSfxCd = Math.max(0, s.petRubSfxCd - dt);
+
     if (s.state === 'hatch') {
       s.speed = 0;
       s.turnVel = 0;
@@ -386,6 +514,8 @@ export class Flock {
     if (s.state === 'inflating') {
       s.speed = 0;
       s.turnVel = 0;
+      s.petEnergy = 0;
+      s.pet = 0;
       s.inflate = Math.min(1, s.inflate + dt / INFLATE_DURATION);
       return;
     }
@@ -393,6 +523,8 @@ export class Flock {
     if (s.state === 'deflating') {
       s.speed = 0;
       s.turnVel = 0;
+      s.petEnergy = 0;
+      s.pet = 0;
       s.inflate = Math.max(0, s.inflate - dt * 2.6);
       if (s.inflate <= 0) {
         s.inflate = 0;
@@ -407,6 +539,31 @@ export class Flock {
         this.onSheepDeflated?.(s);
       }
       return;
+    }
+
+    // Petting comfort decay: requires deliberate rubbing to activate, then
+    // sheep stands still peacefully and rewards each rub with one heart burst.
+    if (s.petEnergy > 0.0001 || s.pet > 0.0001) {
+      const decay = s.pet > 0.2 ? 1.05 : 1.45;
+      s.petEnergy *= Math.exp(-dt * decay);
+      if (s.petEnergy < 0.001) s.petEnergy = 0;
+      const petTarget = smooth(0.82, 1.32, s.petEnergy);
+      const rate = petTarget > s.pet ? 5.5 : 1.4;
+      s.pet += (petTarget - s.pet) * Math.min(1, dt * rate);
+      if (s.pet < 0.001 && petTarget === 0) s.pet = 0;
+
+      if (s.pet > 0.32) {
+        if (s.state !== 'idle') {
+          s.state = 'idle';
+          s.timer = Math.max(s.timer, rr(2.2, 4.0));
+        } else if (s.timer < 1.6) {
+          s.timer = 1.8;
+        }
+      } else if (s.pet < 0.08 && s.petEnergy < 0.25) {
+        s.petBurstFired = false;
+      }
+    } else if (s.petBurstFired) {
+      s.petBurstFired = false;
     }
 
     if (s.state === 'walk' || s.state === 'grazeWalk') {
@@ -626,6 +783,7 @@ export class Flock {
     const moving = smooth(0.02, 0.32, s.speed);
     const strideFreq = (s.speed * 1.48 / s.sc) * s.strideRate;
     s.phase = (s.phase + strideFreq * dt) % 1;
+    const pet = s.inflate > 0 ? 0 : s.pet;
 
     for (let i = 0; i < 4; i++) {
       const leg = s.legs[i];
@@ -664,12 +822,18 @@ export class Flock {
     s.body.position.set(0, BODY_CENTER[1] * (1 - bsy), 0);
 
     // Lifelike head motion: head leads turns, munches rhythmically while grazing,
-    // bobs gently while walking, and glances around with natural pauses when idle.
+    // bobs gently while walking, and lifts calmly when petted.
     let hp, hy;
     const turnLead = clamp(s.turnVel * 0.42, -0.55, 0.55);
     if (s.state === 'inflating' || s.state === 'deflating') {
       hp = -0.22 - 0.16 * smooth(0, 0.45, s.inflate);
       hy = Math.sin(time * 3.2 + s.seed) * 0.12 * (1 - s.inflate);
+    } else if (pet > 0.12) {
+      // Calm, comfortable pose: stands still and lifts head gently toward you
+      const toCam = Math.atan2(this.camera.position.x - s.x, this.camera.position.z - s.z);
+      const lookCam = clamp(wrapPi(toCam - s.heading), -0.52, 0.52);
+      hp = -0.14 + Math.sin(time * 0.7 + s.seed) * 0.025;
+      hy = lookCam * 0.65;
     } else if (s.state === 'graze' || s.state === 'grazeWalk') {
       // Nibbling grass: rhythmic chew bursts with brief pauses
       const munchBurst = smooth(0.25, 0.55, Math.sin(time * 0.9 + s.seed) * 0.5 + 0.5);
@@ -687,9 +851,22 @@ export class Flock {
       hp = -0.06 + Math.sin(time * 0.5 + s.seed) * 0.05;
       hy = s.lookTarget;
     }
-    s.hp += (hp - s.hp) * Math.min(1, dt * 3.4);
-    s.hy += (hy - s.hy) * Math.min(1, dt * 3.0);
+    s.hp += (hp - s.hp) * Math.min(1, dt * 3.8);
+    s.hy += (hy - s.hy) * Math.min(1, dt * 3.4);
     s.headPivot.rotation.set(s.hp, s.hy, -s.hy * 0.12, 'YXZ');
+
+    // Emit one dreamy heart burst + gentle bleat per initiated rub
+    if (pet > 0.35 && !s.petBurstFired && s.petBurstCd <= 0) {
+      s.petBurstFired = true;
+      s.petBurstCd = 1.6;
+      s.root.updateMatrixWorld(true);
+      s.headPivot.getWorldPosition(pTmp);
+      this.onSheepPetHeart?.(pTmp, s);
+      if (s.petBleatCd <= 0) {
+        s.petBleatCd = rr(2.6, 4.0);
+        this.onSheepPetBleat?.(s);
+      }
+    }
   }
 
   shadowCasters(out) {
