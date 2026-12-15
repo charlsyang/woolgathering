@@ -3,12 +3,17 @@ import common from '../shaders/common.glsl?raw';
 import sheepVert from '../shaders/sheep.vert.glsl?raw';
 import sheepFrag from '../shaders/sheep.frag.glsl?raw';
 import { buildBody, buildHead, buildFrontLeg, buildHindLeg } from './sheepGeometry.js';
-import { HEAD_PIVOT, LEG_HIPS, SHEEP_SCALE } from './sheepShape.js';
+import { HEAD_PIVOT, LEG_HIPS, BODY_CENTER, SHEEP_SCALE } from './sheepShape.js';
 import { terrainHeight, terrainNormal } from '../world/heightfield.js';
 import { rnd, rr, clamp, smooth, wrapPi } from '../utils/random.js';
+import { IS_COARSE } from '../config.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const qY = new THREE.Quaternion(), qT = new THREE.Quaternion(), nTmp = new THREE.Vector3();
+const pTmp = new THREE.Vector3(), pDelta = new THREE.Vector3();
+const INFLATE_DURATION = 1.30;
+const HANDOFF_U = 0.15;
+const HANDOFF_SWELL = 1.0 + 1.15 * Math.pow(HANDOFF_U, 1.25);
 
 // Expanded focus hillside: covers the sunlit sloping meadow (higher on the left)
 // between the foreground bank and the upper crest around z ≈ -54.
@@ -55,9 +60,22 @@ function evalLegGait(phase, isFront) {
 }
 
 export class Flock {
-  constructor(sharedUniforms, noiseTex, quality, camera, { onHatchLand } = {}) {
+  constructor(sharedUniforms, noiseTex, quality, camera, {
+    onHatchLand,
+    onSheepPress,
+    onSheepInflate,
+    onSheepCancel,
+    onSheepDeflated,
+    onSheepPop,
+  } = {}) {
     this.camera = camera;
     this.onHatchLand = onHatchLand;
+    this.onSheepPress = onSheepPress;
+    this.onSheepInflate = onSheepInflate;
+    this.onSheepCancel = onSheepCancel;
+    this.onSheepDeflated = onSheepDeflated;
+    this.onSheepPop = onSheepPop;
+    this.pressed = null;
     this.sheep = [];
     this.flocks = [];
     this.shared = { ...sharedUniforms, uNoise: { value: noiseTex }, uFurLen: { value: 0.036 } };
@@ -187,6 +205,10 @@ export class Flock {
       leaving: false,
       blockedTime: 0,
       wanderSeed: rnd() * 6.283,
+      inflate: 0,
+      inflateLift: 0,
+      cloudPiece: null,
+      popped: false,
     };
     mat.uniforms.uFade.value = s.fade;
     this.sheep.push(s);
@@ -216,6 +238,63 @@ export class Flock {
   }
 
   get count() { return this.sheep.filter((s) => !s.leaving).length; }
+
+  sheepCenter(s, out) {
+    const gy = terrainHeight(s.x, s.z);
+    return out.set(s.x, gy + (BODY_CENTER[1] + s.hopY) * s.sc + (s.inflateLift || 0), s.z);
+  }
+
+  pick(ray) {
+    const o = ray.origin, d = ray.direction;
+    let best = null, score = 1e9;
+    for (const s of this.sheep) {
+      if (s.flock.far || s.leaving || s.popped || s.state === 'hatch') continue;
+      this.sheepCenter(s, pTmp);
+      pDelta.copy(pTmp).sub(o);
+      const tca = pDelta.dot(d);
+      if (tca < 0) continue;
+      const d2 = pDelta.lengthSq() - tca * tca;
+      const baseR = (IS_COARSE ? 0.96 : 0.72) * s.sc;
+      const R = baseR * (1 + s.inflate * 0.45);
+      if (d2 > R * R) continue;
+      const sc = tca - Math.sqrt(R * R - d2) + Math.sqrt(d2) * 0.8;
+      if (sc < score) { score = sc; best = { sheep: s, t: tca, radius: R }; }
+    }
+    return best;
+  }
+
+  isRayNearSheep(ray, s, mult = 2.4) {
+    if (!s || s.popped) return false;
+    this.sheepCenter(s, pTmp);
+    pDelta.copy(pTmp).sub(ray.origin);
+    const tca = pDelta.dot(ray.direction);
+    if (tca < 0) return false;
+    const d2 = pDelta.lengthSq() - tca * tca;
+    const R = (IS_COARSE ? 0.96 : 0.72) * s.sc * (1 + s.inflate * 0.5) * mult;
+    return d2 <= R * R;
+  }
+
+  beginPress(s) {
+    if (!s || s.flock.far || s.leaving || s.popped || s.state === 'hatch') return false;
+    if (this.pressed && this.pressed !== s) this.endPress();
+    this.pressed = s;
+    s.state = 'inflating';
+    s.speed = 0;
+    s.turnVel = 0;
+    s.squashV -= 0.7;
+    this.onSheepPress?.(s);
+    return true;
+  }
+
+  endPress() {
+    const s = this.pressed;
+    if (!s) return;
+    this.pressed = null;
+    if (!s.popped && s.inflate < 1) {
+      s.state = 'deflating';
+      this.onSheepCancel?.(s, s.inflate);
+    }
+  }
 
   update(dt, time) {
     for (const f of this.flocks) {
@@ -300,6 +379,32 @@ export class Flock {
         s.state = 'idle';
         s.timer = rr(1.0, 2.4);
         s.lookTarget = rr(-0.55, 0.55);
+      }
+      return;
+    }
+
+    if (s.state === 'inflating') {
+      s.speed = 0;
+      s.turnVel = 0;
+      s.inflate = Math.min(1, s.inflate + dt / INFLATE_DURATION);
+      return;
+    }
+
+    if (s.state === 'deflating') {
+      s.speed = 0;
+      s.turnVel = 0;
+      s.inflate = Math.max(0, s.inflate - dt * 2.6);
+      if (s.inflate <= 0) {
+        s.inflate = 0;
+        s.inflateLift = 0;
+        s.body.visible = true;
+        s.headPivot.visible = true;
+        for (const leg of s.legs) leg.upper.visible = true;
+        s.squashV -= 1.8;
+        s.state = 'idle';
+        s.timer = rr(1.2, 2.8);
+        s.lookTarget = rr(-0.45, 0.45);
+        this.onSheepDeflated?.(s);
       }
       return;
     }
@@ -428,11 +533,66 @@ export class Flock {
       headOut = (1 - Math.min(1, s.pop)) * 0.24;
       // Legs unfold from tucked to extended during the simultaneous hop
       hatchTuck = Math.max(0, 1 - s.pop);
-    } else if (s.hatch) {
-      s.hatch = false;
-      s.fade = 1;
-      s.squash = 0;
+    } else {
+      if (s.hatch) {
+        s.hatch = false;
+        s.fade = 1;
+        s.squash = 0;
+      }
+      if (dt > 0 && (Math.abs(s.squash) > 0.0005 || Math.abs(s.squashV) > 0.0005)) {
+        s.squashV += (-130 * s.squash - 10 * s.squashV) * dt;
+        s.squash += s.squashV * dt;
+      }
       partScale = 1;
+    }
+
+    // Long-press sheep -> inflate & morph back into grabbed cloud -> poof!
+    let bodyInflateScale = 1;
+    let headInflateScale = 1;
+    let legInflateScale = 1;
+    let inflateTuck = 0;
+    if (s.inflate > 0 || s.state === 'inflating' || s.state === 'deflating') {
+      const u = s.inflate;
+      // Single continuous buoyant lift curve (no mid-motion pause)
+      const lift = 1.05 * Math.pow(u, 1.75);
+      s.inflateLift = lift;
+      const cx = s.x + nTmp.x * BODY_CENTER[1] * s.sc;
+      const cy = gy + nTmp.y * BODY_CENTER[1] * s.sc;
+      const cz = s.z + nTmp.z * BODY_CENTER[1] * s.sc;
+      this.onSheepInflate?.(s, u, lift, cx, cy, cz, s.state === 'inflating', dt);
+
+      if (s.state === 'inflating' && u >= 1) {
+        s.popped = true;
+        if (this.pressed === s) this.pressed = null;
+        this.onSheepPop?.(s);
+        this.group.remove(s.root);
+        s.mat.dispose();
+        const idx = this.sheep.indexOf(s);
+        if (idx >= 0) this.sheep.splice(idx, 1);
+        return;
+      }
+
+      // Solid body inflates smoothly on the same continuous power curve up to
+      // HANDOFF_U, then hands off 1:1 with continuous velocity to the cloud.
+      if (u < HANDOFF_U) {
+        bodyInflateScale = 1.0 + 1.15 * Math.pow(u, 1.25);
+        s.body.visible = true;
+      } else {
+        bodyInflateScale = HANDOFF_SWELL;
+        s.body.visible = false;
+      }
+
+      const submergeHead = smooth(0.18, 0.66, u);
+      headOut = Math.max(headOut, submergeHead * 0.34);
+      headInflateScale = 1 - smooth(0.36, 0.66, u);
+      s.headPivot.visible = headInflateScale > 0.01;
+
+      const submergeLeg = smooth(0.18, 0.66, u);
+      inflateTuck = submergeLeg * 0.85;
+      legInflateScale = 1 - smooth(0.32, 0.66, u);
+      for (const leg of s.legs) leg.upper.visible = legInflateScale > 0.01;
+    } else {
+      s.inflateLift = 0;
     }
 
     if (s.leaving) {
@@ -476,11 +636,14 @@ export class Flock {
       // During the hatch hop, legs kick gently from tucked to poised for landing
       const airKickU = s.hopY > 0.01 ? (leg.isFront ? -0.35 : 0.3) * Math.min(1, s.hopY * 3.5) : 0;
       const airKickL = s.hopY > 0.01 ? (leg.isFront ? 0.65 : -0.45) * Math.min(1, s.hopY * 3.5) : 0;
-      leg.upper.rotation.x = restU + (g.upper - restU) * moving + airKickU;
-      leg.lower.rotation.x = restL + (g.lower - restL) * moving + airKickL + (leg.isFront ? 0.6 : -0.5) * hatchTuck;
+      const tuckU = (leg.isFront ? -0.32 : 0.28) * inflateTuck;
+      const tuckL = (leg.isFront ? 0.68 : -0.52) * inflateTuck;
+      leg.upper.rotation.x = restU + (g.upper - restU) * moving + airKickU + tuckU;
+      leg.lower.rotation.x = restL + (g.lower - restL) * moving + airKickL + (leg.isFront ? 0.6 : -0.5) * hatchTuck + tuckL;
 
-      const wScale = 0.65 + 0.35 * Math.min(1.12, partScale);
-      leg.upper.scale.set(wScale, partScale, wScale);
+      const legScale = partScale * legInflateScale;
+      const wScale = 0.65 + 0.35 * Math.min(1.12, legScale);
+      leg.upper.scale.set(wScale, Math.max(0.001, legScale), wScale);
     }
 
     // Subtle body weight shift (vertical bob, hip/shoulder roll, breathing)
@@ -488,19 +651,26 @@ export class Flock {
     const roll = Math.sin(s.phase * Math.PI * 2) * 0.032 * moving;
     const pitchWalk = Math.cos(s.phase * Math.PI * 2) * 0.018 * moving;
     const breathe = Math.sin(time * 1.6 + s.seed) * 0.008;
-    s.inner.position.y = s.hopY + bob;
+    s.inner.position.y = s.hopY + bob + s.inflateLift / s.sc;
     s.inner.rotation.set(pitchWalk, 0, roll);
 
-    s.headPivot.scale.setScalar(partScale);
+    s.headPivot.scale.setScalar(Math.max(0.001, partScale * headInflateScale));
     s.headPivot.position.z = HEAD_PIVOT[2] - headOut;
     const sq = (s.squash || 0) + breathe;
-    s.body.scale.set(1 - sq * 0.42, 1 + sq * 0.68, 1 - sq * 0.42);
+    const bsx = (1 - sq * 0.42) * bodyInflateScale;
+    const bsy = (1 + sq * 0.68) * bodyInflateScale;
+    const bsz = (1 - sq * 0.42) * bodyInflateScale;
+    s.body.scale.set(bsx, bsy, bsz);
+    s.body.position.set(0, BODY_CENTER[1] * (1 - bsy), 0);
 
     // Lifelike head motion: head leads turns, munches rhythmically while grazing,
     // bobs gently while walking, and glances around with natural pauses when idle.
     let hp, hy;
     const turnLead = clamp(s.turnVel * 0.42, -0.55, 0.55);
-    if (s.state === 'graze' || s.state === 'grazeWalk') {
+    if (s.state === 'inflating' || s.state === 'deflating') {
+      hp = -0.22 - 0.16 * smooth(0, 0.45, s.inflate);
+      hy = Math.sin(time * 3.2 + s.seed) * 0.12 * (1 - s.inflate);
+    } else if (s.state === 'graze' || s.state === 'grazeWalk') {
       // Nibbling grass: rhythmic chew bursts with brief pauses
       const munchBurst = smooth(0.25, 0.55, Math.sin(time * 0.9 + s.seed) * 0.5 + 0.5);
       const chew = Math.sin(time * 7.2 + s.seed) * 0.042 * munchBurst;
@@ -524,7 +694,10 @@ export class Flock {
 
   shadowCasters(out) {
     for (const s of this.sheep) {
-      out.push({ x: s.x, z: s.z, w: 0.62 * s.sc, len: 3.4 * s.sc, a: 0.75 * s.fade, heading: s.heading });
+      if (s.inflate >= HANDOFF_U) continue;
+      const a = 0.75 * s.fade;
+      if (a <= 0.01) continue;
+      out.push({ x: s.x, z: s.z, w: 0.62 * s.sc, len: 3.4 * s.sc, a, heading: s.heading });
     }
   }
 }

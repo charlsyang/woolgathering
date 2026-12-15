@@ -33,7 +33,7 @@ export class Pointer {
     canvas.addEventListener('pointerdown', (e) => {
       if (this.activeId !== null) return;
       this.set(e);
-      if (this.onDown(this.currentRay())) {
+      if (this.onDown(this.currentRay(), this.ndc, e)) {
         this.activeId = e.pointerId;
         try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
         canvas.style.cursor = 'grabbing';
@@ -53,6 +53,14 @@ export class Pointer {
     canvas.addEventListener('pointerup', release);
     canvas.addEventListener('pointercancel', release);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  releaseActive() {
+    if (this.activeId === null) return;
+    const id = this.activeId;
+    this.activeId = null;
+    try { this.canvas.releasePointerCapture(id); } catch { /* ignore */ }
+    this.canvas.style.cursor = '';
   }
 
   set(e) {

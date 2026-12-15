@@ -1,6 +1,6 @@
 precision highp sampler3D;
-#define MAX_OBJ 18
-#define MAX_BLOBS 176
+#define MAX_OBJ 26
+#define MAX_BLOBS 208
 
 uniform sampler2D uDepth;
 uniform sampler3D uNoise;

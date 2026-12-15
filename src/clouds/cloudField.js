@@ -5,8 +5,8 @@ import { WIND_DIR, IS_COARSE } from '../config.js';
 import { BODY_BLOBS, BODY_CENTER, SHEEP_SCALE } from '../sheep/sheepShape.js';
 
 const V3 = THREE.Vector3;
-export const MAX_OBJ = 18;
-export const MAX_BLOBS = 176;
+export const MAX_OBJ = 26;
+export const MAX_BLOBS = 208;
 const tA = new V3(), tB = new V3(), tC = new V3(), UP = new V3(0, 1, 0);
 const qTilt = new THREE.Quaternion();
 
@@ -322,6 +322,273 @@ export class CloudField {
     return pc;
   }
 
+  beginSheepInflate(pos, heading, scale, seed) {
+    const size0 = scale * 0.5;
+    const pc = this.makePiece(pos, new V3(), size0, 24, {
+      seed,
+      looseness: 0.20,
+      noiseFreq: 0.36,
+      density: 1.0,
+      noiseUnit0: size0,
+      tearAxis: new V3(0, 1, 0),
+      elast: 0,
+      elastV: 0,
+    });
+    pc.heading = heading;
+    pc.scale = scale;
+    const ch = Math.cos(heading), sh = Math.sin(heading);
+    BODY_BLOBS.forEach(([bx, by, bz, br], i) => {
+      const lx = bx - BODY_CENTER[0], ly = by - BODY_CENTER[1], lz = bz - BODY_CENTER[2];
+      pc.blobs[i].wool.set(lx * ch + lz * sh, ly, -lx * sh + lz * ch).multiplyScalar(scale);
+      pc.blobs[i].wr = br * scale;
+      pc.blobs[i].wob.set(0, 0, 0);
+      pc.blobs[i].wobV.set(0, 0, 0);
+    });
+    pc.state = 'inflate';
+    pc.shape = 1;
+    pc.f = 1;
+    pc.alpha = 0;
+    pc.looseness = 0;
+    pc.baseLooseness = 0.30;
+    pc.woolSwell = 1.107;
+    pc.heldSize = 1.16 * rr(0.96, 1.04);
+    pc.jig = 0;
+    pc.jigV = 0;
+    this.layoutPiece(pc);
+    return pc;
+  }
+
+  syncSheepInflate(pc, cx, cy, cz, u, lift, inflating, dt = 0.016) {
+    if (!pc) return;
+    pc.p.set(cx, cy + lift, cz);
+    const handoffU = 0.15;
+    const handoffSwell = 1.0 + 1.15 * Math.pow(handoffU, 1.25);
+    if (u < handoffU) {
+      pc.alpha = 0;
+      pc.shape = 1;
+      pc.f = 1;
+      pc.looseness = 0;
+      pc.density = 1.0;
+      pc.woolSwell = handoffSwell;
+      pc.size = pc.size0 * handoffSwell;
+      this.layoutPiece(pc);
+      return;
+    }
+
+    // Single continuous monotonic curve (zero mid-motion stall):
+    // firmness stays crisp early (f^3 in shader) while swelling into a defined
+    // cloud, then fluidly blooms into a lighter, slightly translucent diffuse
+    // cloud right into the poof burst.
+    const v = clamp((u - handoffU) / (1 - handoffU), 0, 1);
+
+    pc.woolSwell = handoffSwell + 0.34 * Math.pow(v, 1.05);
+    pc.shape = clamp(1.0 - Math.pow(v, 1.25), 0, 1);
+    pc.f = clamp(1.0 - Math.pow(v, 1.65), 0, 1);
+    pc.looseness = 0.30 * Math.pow(v, 1.75);
+    pc.density = 1.0 - 0.38 * Math.pow(v, 1.5);
+    pc.alpha = 1.0 - 0.16 * Math.pow(v, 1.6);
+
+    const startSize = pc.size0 * handoffSwell;
+    const endSize = pc.heldSize * 1.16;
+    pc.size = startSize + (endSize - startSize) * Math.pow(v, 1.15);
+
+    if (inflating && v > 0.72) {
+      const quiver = smooth(0.72, 1.0, v) * 6.5 * dt;
+      for (const b of pc.blobs) {
+        b.wobV.x += rr(-1, 1) * quiver;
+        b.wobV.y += rr(-1, 1) * quiver;
+        b.wobV.z += rr(-1, 1) * quiver;
+      }
+    }
+    this.layoutPiece(pc);
+  }
+
+  removePiece(pc) {
+    if (!pc) return;
+    const idx = this.pieces.indexOf(pc);
+    if (idx >= 0) this.pieces.splice(idx, 1);
+  }
+
+  poofPiece(pc) {
+    if (!pc) return;
+    this.layoutPiece(pc);
+    const center = pc.p.clone();
+    const parentSeed = pc.seed;
+    const parentSize = pc.size;
+    const parentFreq = pc.noiseFreq;
+    const parentLoose = pc.looseness;
+    const parentDens = pc.density;
+    const parentAlpha = pc.alpha;
+    this.removePiece(pc);
+
+    // If many dissolving puffs are already active, gently accelerate the oldest
+    // ones so we always stay comfortably within the GPU object budget.
+    const existingDissolve = this.pieces.filter((p) => p.state === 'dissolve');
+    if (existingDissolve.length > 8) {
+      for (let i = 0; i < existingDissolve.length - 8; i++) {
+        existingDissolve[i].dissolveRate = Math.max(existingDissolve[i].dissolveRate || 1, 2.4);
+      }
+    }
+
+    // Disintegrate into a randomized count (3..6) of asymmetric, volume-conserving
+    // cloud chunks packed inside the parent's silhouette (shared 3D noise origin
+    // & seed) so every pop fractures uniquely without losing total mass.
+    const count = 3 + Math.floor(rnd() * 4); // 3, 4, 5, or 6 parts
+    const rawVols = [];
+    let volSum = 0;
+    for (let i = 0; i < count; i++) {
+      const w = i === 0 ? rr(0.95, 1.55) : rr(0.26, 1.15);
+      rawVols.push(w);
+      volSum += w;
+    }
+    // Shuffle so larger chunks land in unpredictable positions
+    for (let i = count - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      const tmp = rawVols[i]; rawVols[i] = rawVols[j]; rawVols[j] = tmp;
+    }
+    const targetVol = rr(0.88, 0.98);
+    const sizeFracs = rawVols.map((w) => clamp(Math.cbrt((w / volSum) * targetVol), 0.35, 0.78));
+
+    // Generate varied 3D directions with mild repulsion so chunks spread organically
+    const dirs = [];
+    const baseAng = rnd() * 6.283;
+    for (let i = 0; i < count; i++) {
+      const ang = baseAng + (i + rr(-0.34, 0.34)) * (6.283 / count);
+      const yBias = rr(-0.32, 0.95);
+      // Slightly favor horizontal (X) & upward (Y) spread over deep Z overlap
+      dirs.push(new V3(Math.cos(ang) * rr(0.75, 1.15), yBias, Math.sin(ang) * rr(0.42, 0.78)).normalize());
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < count; i++) {
+        for (let j = i + 1; j < count; j++) {
+          const dx = dirs[i].x - dirs[j].x;
+          const dy = dirs[i].y - dirs[j].y;
+          const dz = dirs[i].z - dirs[j].z;
+          const d = Math.hypot(dx, dy, dz);
+          if (d < 0.85 && d > 1e-4) {
+            const push = (0.85 - d) * 0.35 / d;
+            dirs[i].x += dx * push; dirs[i].y += dy * push; dirs[i].z += dz * push;
+            dirs[j].x -= dx * push; dirs[j].y -= dy * push; dirs[j].z -= dz * push;
+            dirs[i].normalize();
+            dirs[j].normalize();
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < count; i++) {
+      const dir = dirs[i];
+      const sizeFrac = sizeFracs[i];
+      // Larger chunks sit slightly closer to center; smaller fragments toward the outer rim
+      const offFrac = clamp(0.24 + (0.78 - sizeFrac) * 0.65 + rr(-0.06, 0.06), 0.20, 0.52);
+      const offset = dir.clone().multiplyScalar(parentSize * offFrac);
+      const spawnPos = center.clone().add(offset);
+
+      const puffSize = parentSize * sizeFrac;
+      // Smaller fragments burst a bit brisker; heavier chunks drift lazily
+      const burstDir = dir.clone();
+      burstDir.y = Math.max(burstDir.y, 0.08) + rr(0.05, 0.24);
+      burstDir.normalize();
+      const massSpeed = 1.6 + (0.82 - sizeFrac) * 3.4;
+      const speed = massSpeed * rr(0.82, 1.24);
+      const vel = burstDir.clone().multiplyScalar(speed);
+      vel.x += WIND_DIR.x * rr(0.35, 1.45);
+      vel.y += rr(0.25, 0.95);
+      vel.z += WIND_DIR.y * rr(0.35, 1.45);
+
+      const alpha0 = parentAlpha * rr(0.90, 0.97);
+      const density0 = parentDens * rr(0.74, 0.86);
+
+      const puff = {
+        p: spawnPos,
+        v: vel,
+        size: puffSize,
+        size0: puffSize,
+        heldSize: puffSize,
+        dist: 24,
+        dist0: 24,
+        state: 'dissolve',
+        t: 0,
+        fallT: 0,
+        life: 0,
+        maxLife: rr(1.55, 2.85) * (0.82 + sizeFrac * 0.35),
+        dissolveRate: 1,
+        windMul: rr(0.75, 1.55),
+        f: 0,
+        shape: 0,
+        alpha: alpha0,
+        alpha0,
+        fAtRelease: 0,
+        shapeAtRelease: 0,
+        releaseSize: puffSize,
+        looseness: parentLoose,
+        baseLooseness: parentLoose,
+        noiseFreq: parentFreq * rr(0.92, 1.12),
+        density: density0,
+        density0,
+        // Inherit exact 3D noise frame & seed from the parent cloud (zero texture snap!)
+        noiseOffset: offset.clone(),
+        noiseUnit0: parentSize,
+        tearAxis: burstDir.clone(),
+        tailDir: burstDir.clone().negate(),
+        elast: rr(0.12, 0.42),
+        elastV: rr(-1.8, -1.0),
+        jig: 0,
+        jigV: rr(0.6, 1.6),
+        squash: rr(-0.14, 0.04),
+        squashV: rr(0.8, 1.8),
+        heading: rnd() * 6.283,
+        scale: SHEEP_SCALE,
+        seed: parentSeed,
+        hatched: true,
+        blobs: [],
+      };
+
+      // Randomize each chunk's silhouette: 2..4 asymmetric smooth-unioned spheres
+      const blobCount = sizeFrac > 0.58 ? (rnd() < 0.55 ? 4 : 3) : (rnd() < 0.4 ? 2 : 3);
+      const a1 = rnd() * 6.283, e1 = rr(-0.55, 0.55);
+      const d1x = Math.cos(a1) * Math.cos(e1);
+      const d1y = Math.sin(e1);
+      const d1z = Math.sin(a1) * Math.cos(e1);
+      const miniSpecs = [
+        [rr(-0.06, 0.06), rr(-0.06, 0.06), rr(-0.06, 0.06), rr(0.66, 0.80)],
+        [d1x * rr(0.28, 0.46), d1y * rr(0.24, 0.42) + rr(-0.06, 0.12), d1z * rr(0.28, 0.46), rr(0.40, 0.56)],
+      ];
+      if (blobCount >= 3) {
+        const a2 = a1 + rr(1.7, 4.4), e2 = rr(-0.45, 0.55);
+        miniSpecs.push([
+          Math.cos(a2) * Math.cos(e2) * rr(0.26, 0.48),
+          Math.sin(e2) * rr(0.22, 0.40) + rr(-0.04, 0.14),
+          Math.sin(a2) * Math.cos(e2) * rr(0.26, 0.48),
+          rr(0.36, 0.52),
+        ]);
+      }
+      if (blobCount >= 4) {
+        const a3 = a1 + rr(0.8, 5.4), e3 = rr(-0.4, 0.6);
+        miniSpecs.push([
+          Math.cos(a3) * Math.cos(e3) * rr(0.24, 0.46),
+          Math.sin(e3) * rr(0.24, 0.42),
+          Math.sin(a3) * Math.cos(e3) * rr(0.24, 0.46),
+          rr(0.32, 0.46),
+        ]);
+      }
+      for (const [cx, cy2, cz, cr] of miniSpecs) {
+        puff.blobs.push({
+          cloud: new V3(cx, cy2, cz),
+          cr,
+          wool: new V3(),
+          wr: cr * puffSize,
+          wob: new V3(),
+          wobV: new V3(rr(-1, 1), rr(-1, 1), rr(-1, 1)).multiplyScalar(rr(1.2, 2.4)),
+          pos: new V3(),
+          r: cr * puffSize,
+        });
+      }
+      this.layoutPiece(puff);
+      this.pieces.push(puff);
+    }
+  }
+
   finishTear(cl, nd, sv, piece) {
     nd.alive = false; nd.grabbed = false; nd.regrow = 6.5; this.neck = null;
     const dir = tB.copy(sv).normalize();
@@ -517,6 +784,31 @@ export class CloudField {
           this.pieces.splice(i, 1);
           continue;
         }
+      } else if (pc.state === 'inflate') {
+        // Driven in lockstep by flock.update -> syncSheepInflate (which lays out blobs)
+        continue;
+      } else if (pc.state === 'dissolve') {
+        pc.life += dt * (pc.dissolveRate || 1);
+        const progress = clamp(pc.life / pc.maxLife, 0, 1);
+        pc.v.multiplyScalar(Math.exp(-dt * 1.15));
+        const wm = pc.windMul || 1;
+        const driftScale = (0.45 + 1.25 * progress) * wm;
+        pc.p.x += (pc.v.x + WIND_DIR.x * 1.35 * driftScale) * dt;
+        pc.p.y += (pc.v.y + 0.45 + 0.35 * progress) * dt;
+        pc.p.z += (pc.v.z + WIND_DIR.y * 1.35 * driftScale) * dt;
+        const gy = terrainHeight(pc.p.x, pc.p.z);
+        const minY = gy + pc.size * 0.42;
+        if (pc.p.y < minY) pc.p.y = minY;
+
+        pc.looseness = pc.baseLooseness + (0.94 - pc.baseLooseness) * Math.pow(progress, 0.85);
+        // Slightly taper size as outer vapor evaporates so separated chunks read cleanly
+        pc.size = pc.size0 * (1.0 - 0.14 * Math.pow(progress, 1.2));
+        pc.density = (pc.density0 ?? 0.55) * (1 - 0.68 * Math.pow(progress, 0.9));
+        pc.alpha = (pc.alpha0 ?? 0.80) * (1 - smooth(0.14, 1.0, progress));
+        if (progress >= 1 || pc.alpha <= 0.004) {
+          this.pieces.splice(i, 1);
+          continue;
+        }
       }
       this.layoutPiece(pc, time);
     }
@@ -568,7 +860,8 @@ export class CloudField {
         (tA.z - az * dot) * g2 + az * dot * (1 + g1),
       );
       tA.addScaledVector(b.wob, pc.size * 0.06 * (1 - s));
-      tB.copy(b.wool);
+      const ws = pc.woolSwell || 1;
+      tB.copy(b.wool).multiplyScalar(ws);
       if (tiltAmt > 0.001) tB.applyQuaternion(qTilt);
       b.pos.copy(tA).lerp(tB, s);
       b.pos.y *= 1 + sq * 0.9;
@@ -577,7 +870,7 @@ export class CloudField {
       b.pos.add(pc.p);
       // Thin the stretched tail & core radius slightly while elongated, rebound plump on squash
       const rMod = i === 1 ? (1 - 0.30 * tailWhip) : (1 - 0.16 * e);
-      b.r = b.cr * pc.size * rMod * (1 - s) + b.wr * s;
+      b.r = b.cr * pc.size * rMod * (1 - s) + b.wr * ws * s;
       b.r *= 1 - sq * 0.15;
     }
   }
@@ -632,6 +925,7 @@ export class CloudField {
     if (!neckActive) u.uNeckInfo.value.set(-1, 0, 0, 0);
     for (const pc of this.pieces) {
       if (o >= MAX_OBJ) break;
+      if (pc.alpha < 0.004) continue;
       const start = b;
       let maxR = 0;
       for (const bl of pc.blobs) {
@@ -640,7 +934,8 @@ export class CloudField {
         maxR = Math.max(maxR, bl.pos.distanceTo(pc.p) + bl.r);
       }
       const s = pc.shape;
-      const k = pc.size * (0.58 + pc.looseness * 0.25) * (1 - s) + 0.16 * pc.scale * s;
+      const ws = pc.woolSwell || 1;
+      const k = pc.size * (0.58 + pc.looseness * 0.25) * (1 - s) + 0.16 * pc.scale * ws * s;
       const pad = k * 0.5 + pc.size * (0.65 + pc.looseness * 0.5) * (1 - s) + 0.08;
       objA[o].set(pc.p.x, pc.p.y, pc.p.z, maxR + pad);
       objB[o].set(start, b - start, pc.alpha, pc.f);
@@ -661,11 +956,14 @@ export class CloudField {
 
   shadowCasters(out) {
     for (const pc of this.pieces) {
+      if (pc.alpha < 0.01) continue;
       const gy = terrainHeight(pc.p.x, pc.p.z);
       const hgt = pc.p.y - gy;
       const near = 1 - smooth(2, 22, hgt);
       if (near <= 0.01) continue;
-      const strength = near * (0.22 + 0.6 * pc.f) * pc.alpha;
+      const wispFade = pc.state === 'dissolve' ? (1 - pc.looseness * 0.75) : 1;
+      const strength = near * (0.22 + 0.6 * pc.f) * pc.alpha * wispFade;
+      if (strength <= 0.01) continue;
       out.push({ x: pc.p.x, z: pc.p.z, w: pc.size * (1 - pc.shape) * 1.45 + 0.62 * pc.scale * pc.shape, len: 3.4 * pc.scale, a: strength, heading: pc.heading });
     }
   }

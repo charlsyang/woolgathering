@@ -86,10 +86,49 @@ function vecSpatial(v) {
 }
 
 const noiseTex = createCloudNoise(renderer, 128);
+const sheepCenterTmp = new THREE.Vector3();
+let activeMode = null;
+const pressStartNdc = new THREE.Vector2();
+let pointer = null;
+
 const flock = new Flock(U, noiseTex, QUALITY, camera, {
   onHatchLand: (pos) => {
     const { pan, dist } = vecSpatial(pos);
     audio.onHatchLand(pan, dist);
+  },
+  onSheepPress: (s) => {
+    flock.sheepCenter(s, sheepCenterTmp);
+    if (!s.cloudPiece) {
+      s.cloudPiece = field.beginSheepInflate(sheepCenterTmp, s.heading, s.sc, s.seed);
+    }
+    const { pan, dist } = vecSpatial(sheepCenterTmp);
+    audio.onSheepPress(pan, dist);
+  },
+  onSheepInflate: (s, u, lift, cx, cy, cz, inflating, dt) => {
+    field.syncSheepInflate(s.cloudPiece, cx, cy, cz, u, lift, inflating, dt);
+    if (inflating) {
+      const { pan, dist } = projectSpatial(cx, cy + lift, cz);
+      audio.onSheepInflate(u, pan, dist, true);
+    }
+  },
+  onSheepCancel: (s, progress) => {
+    const { pan, dist } = vecSpatial(s.root.position);
+    audio.onSheepCancel(pan, dist, progress);
+  },
+  onSheepDeflated: (s) => {
+    field.removePiece(s.cloudPiece);
+    s.cloudPiece = null;
+  },
+  onSheepPop: (s) => {
+    field.poofPiece(s.cloudPiece);
+    s.cloudPiece = null;
+    const { pan, dist } = vecSpatial(s.root.position);
+    audio.onSheepPop(pan, dist);
+    if (navigator.vibrate) { try { navigator.vibrate(14); } catch { /* ignore */ } }
+    if (activeMode === 'sheep') {
+      activeMode = null;
+      pointer?.releaseActive();
+    }
   },
 });
 scene.add(flock.group);
@@ -122,15 +161,44 @@ const gyro = new GyroParallax({
   onTilt: (nx, ny) => rig.tilt(nx, ny),
 });
 
-const pointer = new Pointer(canvas, camera, {
-  onDown: (ray) => field.beginGrab(ray),
-  onUp: () => field.endGrab(),
+pointer = new Pointer(canvas, camera, {
+  onDown: (ray, ndc) => {
+    const sheepHit = flock.pick(ray);
+    const cloudHit = field.pick(ray);
+    if (sheepHit && (!cloudHit || sheepHit.t < cloudHit.t)) {
+      if (flock.beginPress(sheepHit.sheep)) {
+        activeMode = 'sheep';
+        pressStartNdc.copy(ndc);
+        return true;
+      }
+    }
+    if (cloudHit && field.beginGrab(ray)) {
+      activeMode = 'cloud';
+      return true;
+    }
+    return false;
+  },
+  onUp: () => {
+    if (activeMode === 'cloud') field.endGrab();
+    else if (activeMode === 'sheep') flock.endPress();
+    activeMode = null;
+  },
   onMove: (ndc, active, type) => {
     if (type !== 'touch') {
       if (type === 'mouse' && gyro.listening) gyro.stop();
       rig.pointer(ndc.x, ndc.y);
     }
-    if (!active && type === 'mouse') canvas.style.cursor = field.pick(pointer.currentRay()) ? 'grab' : '';
+    if (active && activeMode === 'sheep' && flock.pressed) {
+      if (ndc.distanceTo(pressStartNdc) > 0.16 && !flock.isRayNearSheep(pointer.currentRay(), flock.pressed, 2.2)) {
+        flock.endPress();
+        activeMode = null;
+        pointer.releaseActive();
+      }
+    } else if (!active && type === 'mouse') {
+      const ray = pointer.currentRay();
+      if (flock.pick(ray) || field.pick(ray)) canvas.style.cursor = 'grab';
+      else canvas.style.cursor = '';
+    }
   },
 });
 
