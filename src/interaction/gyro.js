@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { createElement, Rotate3d } from 'lucide';
+import { getFloatingControls } from '../ui/floatingControls.js';
 
 const DEG = THREE.MathUtils.DEG2RAD;
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
@@ -20,33 +22,12 @@ function screenAngleRad() {
 }
 
 function createTiltIcon() {
-  const svgNS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(svgNS, 'svg');
-  svg.setAttribute('viewBox', '0 0 18 18');
-  svg.setAttribute('width', '15');
-  svg.setAttribute('height', '15');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.5');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-
-  const phone = document.createElementNS(svgNS, 'rect');
-  phone.setAttribute('x', '5');
-  phone.setAttribute('y', '2.5');
-  phone.setAttribute('width', '8');
-  phone.setAttribute('height', '13');
-  phone.setAttribute('rx', '1.75');
-
-  const leftArc = document.createElementNS(svgNS, 'path');
-  leftArc.setAttribute('d', 'M2.6 6.2a5.5 5.5 0 0 0 0 5.6');
-
-  const rightArc = document.createElementNS(svgNS, 'path');
-  rightArc.setAttribute('d', 'M15.4 6.2a5.5 5.5 0 0 1 0 5.6');
-
-  svg.append(phone, leftArc, rightArc);
-  return svg;
+  return createElement(Rotate3d, {
+    width: 18,
+    height: 18,
+    'stroke-width': 1.8,
+    'aria-hidden': 'true',
+  });
 }
 
 // Mobile gyroscope parallax controller.
@@ -171,26 +152,18 @@ export class GyroParallax {
   _showPrompt() {
     if (this._promptEl) return;
 
-    const wrap = document.createElement('div');
-    wrap.className = 'gyro-prompt';
-    wrap.setAttribute('role', 'region');
-    wrap.setAttribute('aria-label', 'Tilt parallax');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'floating-icon-btn gyro-toggle';
+    btn.title = 'Enable tilt parallax';
+    btn.setAttribute('aria-label', 'Enable tilt parallax');
+    btn.append(createTiltIcon());
 
-    const enableBtn = document.createElement('button');
-    enableBtn.type = 'button';
-    enableBtn.className = 'gyro-enable';
-    enableBtn.append(createTiltIcon(), document.createTextNode('Enable tilt'));
+    // Keep touches on the button from reaching the WebGL canvas underneath.
+    btn.addEventListener('pointerdown', (e) => e.stopPropagation());
 
-    const dismissBtn = document.createElement('button');
-    dismissBtn.type = 'button';
-    dismissBtn.className = 'gyro-dismiss';
-    dismissBtn.setAttribute('aria-label', 'Dismiss tilt prompt');
-    dismissBtn.textContent = '×';
-
-    // Keep touches on the pill from reaching the WebGL canvas underneath.
-    wrap.addEventListener('pointerdown', (e) => e.stopPropagation());
-
-    enableBtn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       try {
         const res = window.DeviceOrientationEvent.requestPermission();
         if (res && typeof res.then === 'function') {
@@ -221,13 +194,8 @@ export class GyroParallax {
       }
     });
 
-    dismissBtn.addEventListener('click', () => {
-      this.stop();
-    });
-
-    wrap.append(enableBtn, dismissBtn);
-    document.body.append(wrap);
-    this._promptEl = wrap;
+    getFloatingControls().prepend(btn);
+    this._promptEl = btn;
   }
 
   _removePrompt() {
@@ -235,6 +203,6 @@ export class GyroParallax {
     if (!el) return;
     this._promptEl = null;
     el.classList.add('is-hidden');
-    window.setTimeout(() => el.remove(), 260);
+    window.setTimeout(() => el.remove(), 220);
   }
 }

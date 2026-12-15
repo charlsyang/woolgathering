@@ -2,14 +2,24 @@
 // Stays out of the way of the golden-hour meadow while giving instant mute/unmute
 // control (and keyboard shortcut M).
 
-const ICON_ON = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
-const ICON_OFF = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
+import { createElement, Volume2, VolumeX } from 'lucide';
+import { getFloatingControls } from './floatingControls.js';
+
+const ICON_ATTRS = {
+  width: 18,
+  height: 18,
+  'stroke-width': 1.8,
+  'aria-hidden': 'true',
+};
 
 export function createSoundToggle(audio) {
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = 'sound-toggle';
+  btn.className = 'floating-icon-btn sound-toggle';
   btn.title = 'Toggle sound (M)';
+
+  const iconOn = createElement(Volume2, ICON_ATTRS);
+  const iconOff = createElement(VolumeX, ICON_ATTRS);
 
   const icon = document.createElement('span');
   icon.className = 'sound-toggle-icon';
@@ -24,12 +34,12 @@ export function createSoundToggle(audio) {
 
   audio.onStateChange(({ ready, active }) => {
     const on = ready && active;
-    icon.innerHTML = on ? ICON_ON : ICON_OFF;
+    icon.replaceChildren(on ? iconOn : iconOff);
     btn.classList.toggle('is-on', on);
     btn.setAttribute('aria-pressed', String(on));
     btn.setAttribute('aria-label', on ? 'Mute sound' : 'Enable sound');
   });
 
-  document.body.append(btn);
+  getFloatingControls().append(btn);
   return btn;
 }
