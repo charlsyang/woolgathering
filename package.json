@@ -2,6 +2,7 @@
   "name": "woolgathering",
   "version": "0.2.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "A golden-hour meadow where you pull pieces off clouds and they condense into sheep.",
   "scripts": {

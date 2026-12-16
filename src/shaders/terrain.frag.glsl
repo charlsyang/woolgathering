@@ -50,7 +50,7 @@ void main() {
   }
   vec3 alb = gradeMeadow(ground);
 
-  // Subtle sunlit rocky outcrops on steep hill shoulders (inspired by IMG_2078).
+  // Subtle sunlit rocky outcrops on steep hill shoulders (inspired by meadow-birds-by-purelivn.jpg).
   // The mask is zero inside 75 m, so skip the noise there.
   float steep = 0.0;
   if (d > 75.0) {
